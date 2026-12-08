@@ -135,7 +135,8 @@ public class OkxClient implements OkxRestClient {
     }
 
     private String explicitOrderRejection(int status, String body, String clientOrderId) {
-        if ((status != 400 && status != 401) || clientOrderId == null || clientOrderId.isBlank() || body == null) {
+        if ((status != 400 && status != 401 && status != 429)
+                || clientOrderId == null || clientOrderId.isBlank() || body == null) {
             return null;
         }
         JsonNode envelope;
@@ -160,7 +161,8 @@ public class OkxClient implements OkxRestClient {
                 code = rowCode;
             }
         }
-        // OKX documents these status/code pairs as request validation or authentication failures.
+        // Only documented HTTP status/code pairs confirm refusal of this request.
+        if (status == 429) return "50011".equals(code) ? code : null;
         if (status == 401) return code.matches("501(0[1-9]|1[0-4])") ? code : null;
         return switch (code) {
             case "50014", "50015", "50016", "50100", "51000" -> code;

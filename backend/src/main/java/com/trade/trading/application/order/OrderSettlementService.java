@@ -80,6 +80,10 @@ public class OrderSettlementService {
         SpotFillApplication application = SpotFillApplication.unchanged();
         if (properties.isSpotInstrument() && amounts.filledSize().signum() > 0) {
             var spotAmounts = policy.cumulativeSpotAmounts(localOrder, observation, amounts);
+            Instant updatedAt = parseTimestamp(exchangeOrder.getUTime());
+            Instant filledAt = parseTimestamp(exchangeOrder.getFillTime());
+            if (updatedAt == null) updatedAt = filledAt == null ? Instant.now() : filledAt;
+            if (filledAt == null) filledAt = updatedAt;
             application = stateRepository.applyCumulativeSpotFill(
                     transition.order().getId(),
                     localOrder.getSide(),
@@ -90,12 +94,13 @@ public class OrderSettlementService {
                     amounts.fee(),
                     exchangeOrder.getFeeCcy(),
                     exchangeState,
-                    exchangeUpdatedAt(exchangeOrder)
+                    updatedAt,
+                    filledAt
             );
             if (application.changed()) {
                 riskControlService.recordReconciledFill(
                         TradingAction.valueOf(localOrder.getAction()),
-                        exchangeUpdatedAt(exchangeOrder), application
+                        filledAt, application
                 );
             }
         }
@@ -103,24 +108,13 @@ public class OrderSettlementService {
         return new OrderSettlementResult(transition.order(), plan.executionStatus(), application);
     }
 
-    private static Instant exchangeUpdatedAt(OrderInfoResp order) {
-        String value = firstText(order.getUTime(), order.getFillTime());
-        if (value == null) {
-            return Instant.now();
-        }
+    private static Instant parseTimestamp(String value) {
+        if (value == null || value.isBlank()) return null;
         try {
-            return Instant.ofEpochMilli(Long.parseLong(value));
-        } catch (RuntimeException ignored) {
-            return Instant.now();
+            long millis = Long.parseLong(value);
+            return millis > 0 ? Instant.ofEpochMilli(millis) : null;
+        } catch (NumberFormatException invalid) {
+            return null;
         }
     }
-
-    private static boolean hasText(String value) {
-        return value != null && !value.isBlank();
-    }
-
-    private static String firstText(String first, String fallback) {
-        return hasText(first) ? first : fallback;
-    }
-
 }

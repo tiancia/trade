@@ -162,7 +162,8 @@ public class TradingStateRepository implements TradingStateStore {
             BigDecimal fee,
             String feeCcy,
             String exchangeState,
-            Instant exchangeUpdatedAt
+            Instant exchangeUpdatedAt,
+            Instant filledAt
     ) {
         return financialStateStore.applyCumulativeSpotFill(
                 orderId,
@@ -176,7 +177,8 @@ public class TradingStateRepository implements TradingStateStore {
                 fee,
                 feeCcy,
                 exchangeState,
-                exchangeUpdatedAt
+                exchangeUpdatedAt,
+                filledAt
         );
     }
 

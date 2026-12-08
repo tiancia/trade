@@ -133,8 +133,8 @@ public class BacktestService {
                     historicalCandleService.historyCandles(
                             request.getInstId(),
                             request.getBar(),
-                            request.getFrom(),
-                            request.getTo(),
+                            Instant.ofEpochMilli(BacktestPolicy.firstCandleTimestamp(request)),
+                            Instant.ofEpochMilli(BacktestPolicy.endCandleTimestampExclusive(request)),
                             request.getMaxCandles()
                     ),
                     request
@@ -348,7 +348,7 @@ public class BacktestService {
         long interval = BacktestPolicy.barDurationMillis(request.getBar());
         long firstTimestamp = BacktestPolicy.firstCandleTimestamp(request);
         long expectedCount = BacktestPolicy.expectedCandleCount(request);
-        long endExclusive = firstTimestamp + expectedCount * interval;
+        long endExclusive = BacktestPolicy.endCandleTimestampExclusive(request);
         source.stream()
                 .filter(candle -> candle != null && (request.isIncludeUnconfirmed() || "1".equals(candle.getConfirm())))
                 // Historical sources may return an inclusive upper boundary. Only

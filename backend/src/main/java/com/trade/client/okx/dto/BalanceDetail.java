@@ -1,7 +1,10 @@
 package com.trade.client.okx.dto;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.Data;
+import lombok.Getter;
 
 @Data
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -9,6 +12,7 @@ public class BalanceDetail {
     private String ccy;
     private String eq;
     private String cashBal;
+    @Getter(onMethod_ = {@JsonProperty("uTime"), @JsonAlias("utime")})
     private String uTime;
     private String isoEq;
     private String availEq;

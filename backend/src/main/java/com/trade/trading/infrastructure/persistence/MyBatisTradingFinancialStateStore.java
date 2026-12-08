@@ -187,7 +187,8 @@ public class MyBatisTradingFinancialStateStore implements TradingFinancialStateS
             BigDecimal fee,
             String feeCcy,
             String exchangeState,
-            Instant exchangeUpdatedAt
+            Instant exchangeUpdatedAt,
+            Instant filledAt
     ) {
         BigDecimal observedFill = zeroIfNull(cumulativeFilledSize);
         BigDecimal observedPosition = zeroIfNull(cumulativePositionQuantity);
@@ -245,7 +246,7 @@ public class MyBatisTradingFinancialStateStore implements TradingFinancialStateS
         // Commit every advancing partial fill with its position and checkpoint.
         insertRiskIfAbsent(accountScope, null);
         Instant now = Instant.now();
-        if (mapper.recordTradeTime(accountScope, exchangeUpdatedAt == null ? now : exchangeUpdatedAt, now) != 1) {
+        if (mapper.recordTradeTime(accountScope, filledAt, now) != 1) {
             throw new IllegalStateException("Trading last-trade time update lost: " + accountScope);
         }
 

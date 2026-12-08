@@ -76,6 +76,7 @@ public interface TradingFinancialStateStore {
             BigDecimal fee,
             String feeCcy,
             String exchangeState,
-            Instant exchangeUpdatedAt
+            Instant exchangeUpdatedAt,
+            Instant filledAt
     );
 }

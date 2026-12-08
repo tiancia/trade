@@ -47,9 +47,9 @@ public class OkxOrderGateway implements ExchangeOrderGateway {
             throw ambiguousSubmission(response, actionResp);
         }
         if (!"0".equals(actionResp.getSCode())) {
-            if (!isErrorCode(actionResp.getSCode())
-                    || !("0".equals(response.getCode()) || "1".equals(response.getCode())
-                    || actionResp.getSCode().equals(response.getCode()))) {
+            boolean hasExchangeId = actionResp.getOrdId() != null && !actionResp.getOrdId().isEmpty();
+            boolean failureEnvelope = "1".equals(response.getCode()) || actionResp.getSCode().equals(response.getCode());
+            if (hasExchangeId || !failureEnvelope || !isErrorCode(actionResp.getSCode())) {
                 throw ambiguousSubmission(response, actionResp);
             }
             throw new OrderRejectedException("OKX order rejected: " + orderResponseMessage(response, actionResp));

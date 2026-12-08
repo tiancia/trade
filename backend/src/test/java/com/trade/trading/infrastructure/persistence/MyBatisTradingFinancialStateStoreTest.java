@@ -251,6 +251,7 @@ class MyBatisTradingFinancialStateStoreTest {
                         .getConsecutiveReconciliationFailures()
         );
 
+        Instant filledAt = Instant.parse("2026-10-23T00:00:00Z");
         SpotFillApplication first = store.applyCumulativeSpotFill(
                 1L,
                 "live",
@@ -263,7 +264,8 @@ class MyBatisTradingFinancialStateStoreTest {
                 new BigDecimal("-0.000002"),
                 "BTC",
                 "partially_filled",
-                Instant.now()
+                filledAt,
+                filledAt
         );
         SpotFillApplication replay = store.applyCumulativeSpotFill(
                 1L,
@@ -277,7 +279,8 @@ class MyBatisTradingFinancialStateStoreTest {
                 new BigDecimal("-0.000002"),
                 "BTC",
                 "partially_filled",
-                Instant.now()
+                filledAt.plusSeconds(1),
+                filledAt
         );
 
         assertTrue(first.changed());
@@ -405,9 +408,10 @@ class MyBatisTradingFinancialStateStoreTest {
     @Test
     void rejectedSellRollsBackLedgerAndLeavesManagedPositionUntouched() {
         store.getOrCreatePosition("live", "BTC-USDT", BigDecimal.ONE, BigDecimal.TEN);
+        Instant now = Instant.now();
         assertThrows(IllegalStateException.class, () -> store.applyCumulativeSpotFill(
                 1L, "live", "BTC-USDT", "sell", new BigDecimal("2"), new BigDecimal("2"), BigDecimal.ZERO,
-                BigDecimal.TEN, BigDecimal.ZERO, "USDT", "filled", Instant.now()));
+                BigDecimal.TEN, BigDecimal.ZERO, "USDT", "filled", now, now));
         var position = store.getOrCreatePosition("live", "BTC-USDT", BigDecimal.ZERO, BigDecimal.ZERO);
         assertDecimal("1", position.getQuantity());
         assertEquals(0, position.getVersion());
@@ -419,12 +423,12 @@ class MyBatisTradingFinancialStateStoreTest {
         Instant firstTime = Instant.parse("2026-10-23T00:00:00Z");
         store.applyCumulativeSpotFill(1L, "live", "BTC-USDT", "buy",
                 new BigDecimal("2"), new BigDecimal("1.98"), new BigDecimal("200"),
-                new BigDecimal("100"), new BigDecimal("-0.02"), "BTC", "partially_filled", firstTime);
+                new BigDecimal("100"), new BigDecimal("-0.02"), "BTC", "partially_filled", firstTime, firstTime);
 
         assertThrows(IllegalStateException.class, () -> store.applyCumulativeSpotFill(
                 1L, "live", "BTC-USDT", "buy", new BigDecimal("3"), new BigDecimal("2.97"),
                 new BigDecimal("190"), new BigDecimal("63.333333333333333333"),
-                new BigDecimal("-0.03"), "BTC", "filled", firstTime.plusSeconds(1)));
+                new BigDecimal("-0.03"), "BTC", "filled", firstTime.plusSeconds(1), firstTime.plusSeconds(1)));
 
         assertDecimal("1.98", store.getOrCreatePosition("live", "BTC-USDT", BigDecimal.ZERO, BigDecimal.ZERO).getQuantity());
         assertDecimal("2", jdbcTemplate.queryForObject(
@@ -436,9 +440,10 @@ class MyBatisTradingFinancialStateStoreTest {
 
     @Test
     void positiveFillWithNonpositiveNetQuantityCannotBeSilentlyDiscarded() {
+        Instant now = Instant.now();
         assertThrows(IllegalStateException.class, () -> store.applyCumulativeSpotFill(
                 1L, "live", "BTC-USDT", "buy", BigDecimal.ONE, BigDecimal.ZERO, BigDecimal.TEN,
-                BigDecimal.TEN, BigDecimal.ONE.negate(), "BTC", "filled", Instant.now()));
+                BigDecimal.TEN, BigDecimal.ONE.negate(), "BTC", "filled", now, now));
 
         assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM okx_order_fill_ledger", Integer.class));
     }
@@ -537,7 +542,7 @@ class MyBatisTradingFinancialStateStoreTest {
     private static SpotFillApplication applyBuyFill(TradingFinancialStateStore target, String cumulative, Instant time) {
         BigDecimal quantity = new BigDecimal(cumulative);
         return target.applyCumulativeSpotFill(1L, "live", "BTC-USDT", "buy", quantity, quantity,
-                quantity.multiply(BigDecimal.TEN), BigDecimal.TEN, BigDecimal.ZERO, "USDT", "filled", time);
+                quantity.multiply(BigDecimal.TEN), BigDecimal.TEN, BigDecimal.ZERO, "USDT", "filled", time, time);
     }
 
     private long riskVersion() {
@@ -562,8 +567,9 @@ class MyBatisTradingFinancialStateStoreTest {
         var executor = Executors.newFixedThreadPool(2);
         try {
             var settlement = executor.submit(() -> new TransactionTemplate(transactionManager).execute(status -> {
+                Instant now = Instant.now();
                 store.applyCumulativeSpotFill(1, "live", "BTC-USDT", "buy", BigDecimal.ONE, BigDecimal.ONE,
-                        new BigDecimal("100"), new BigDecimal("100"), BigDecimal.ZERO, "USDT", "filled", Instant.now());
+                        new BigDecimal("100"), new BigDecimal("100"), BigDecimal.ZERO, "USDT", "filled", now, now);
                 rowLocked.countDown();
                 try {
                     assertTrue(readerEnteredDatabase.await(5, TimeUnit.SECONDS));

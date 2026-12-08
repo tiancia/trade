@@ -329,16 +329,22 @@ class LiveOrderExecutionServiceTest {
         }
     }
 
-    @Test
-    void explicitBusinessRejectionRemainsTerminal() {
+    @ParameterizedTest
+    @ValueSource(strings = {"51008", "50011"})
+    void explicitBusinessRejectionRemainsTerminalAndAllowsANewSignal(String code) {
         OkxApi okx = mock(OkxApi.class);
-        when(okx.placeOrder(any())).thenReturn(OkxResponse.fail("51008", "insufficient balance"));
+        when(okx.placeOrder(any())).thenReturn(OkxResponse.fail(code, "request rejected"));
+        var execution = broker(liveProperties(), okx);
         TradingDecisionRecord record = new TradingDecisionRecord().setDecisionId("rejected-submit");
 
         assertThrows(com.trade.trading.port.ExchangeOrderGateway.OrderRejectedException.class,
-                () -> broker(liveProperties(), okx).execute(buyDecision(), context("0", "1000"), record));
-
+                () -> execution.execute(buyDecision(), context("0", "1000"), record));
         assertEquals(OrderStatus.REJECTED.name(), record.getOrderStatus());
+
+        execution.execute(buyDecision(), context("0", "1000"), new TradingDecisionRecord().setDecisionId("rejected-submit"));
+        assertThrows(com.trade.trading.port.ExchangeOrderGateway.OrderRejectedException.class,
+                () -> execution.execute(buyDecision(), context("0", "1000"), new TradingDecisionRecord().setDecisionId("next-signal")));
+        verify(okx, times(2)).placeOrder(any());
     }
 
     @Test
@@ -353,6 +359,10 @@ class LiveOrderExecutionServiceTest {
 
     @Test
     void malformedRejectionsCannotReleaseTheUnresolvedOrderGate() {
+        assertAmbiguousResponseBlocksNextSignal(request ->
+                orderAcknowledgement("1", "51008", request.getClOrdId(), "exchange-order"));
+        assertAmbiguousResponseBlocksNextSignal(request ->
+                orderAcknowledgement("0", "51008", request.getClOrdId(), ""));
         assertAmbiguousResponseBlocksNextSignal(request ->
                 orderAcknowledgement("1", "51008", "another-order", ""));
         assertAmbiguousResponseBlocksNextSignal(request ->

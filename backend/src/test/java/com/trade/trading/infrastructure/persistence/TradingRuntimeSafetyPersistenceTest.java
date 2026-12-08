@@ -156,7 +156,7 @@ class TradingRuntimeSafetyPersistenceTest {
         assertDecimal("88", jdbc.queryForObject("SELECT applied_quote_cost FROM okx_order_fill_ledger WHERE order_id = ?",
                 BigDecimal.class, order.getId()));
         assertFalse(financial.applyCumulativeSpotFill(order.getId(), "live", "BTC-USDT", "sell", BigDecimal.ONE,
-                BigDecimal.ONE, new BigDecimal("88"), new BigDecimal("90"), new BigDecimal("-2"), "USDT", "filled", NOW).changed());
+                BigDecimal.ONE, new BigDecimal("88"), new BigDecimal("90"), new BigDecimal("-2"), "USDT", "filled", NOW, NOW).changed());
         assertEquals(0, risk().getClosedTradeAccountingVersion());
     }
 
@@ -236,6 +236,20 @@ class TradingRuntimeSafetyPersistenceTest {
         fill("next-buy", "BUY", "1", "100", "0", "filled");
         fill("winning-close", "SELL", "1", "110", "-1", "filled");
         assertEquals(0, risk().getConsecutiveLosses());
+    }
+
+    @Test void cancellationAfterAPartialFillRetainsSeparateFillAndOrderUpdateTimes() {
+        var order = reserve("delayed-cancel", "BUY");
+        var observed = observation(order, "0.4", "100", "0", "canceled");
+        Instant filledAt = NOW.minusSeconds(900);
+        observed.setFillTime(Long.toString(filledAt.toEpochMilli()));
+
+        settlement.applyExchangeSnapshot(order, observed);
+
+        assertEquals(filledAt.toString(), risk().getLastTradeTime());
+        assertEquals(NOW, new JdbcTemplate(dataSource).queryForObject(
+                "SELECT exchange_updated_at FROM okx_order_fill_ledger WHERE order_id = ?",
+                java.sql.Timestamp.class, order.getId()).toInstant());
     }
 
     @ParameterizedTest

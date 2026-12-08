@@ -1,6 +1,8 @@
 package com.trade.trading.application.backtest;
 
+import com.trade.client.okx.OkxApi;
 import com.trade.client.okx.dto.CandleResp;
+import com.trade.client.okx.dto.OkxResponse;
 import com.trade.trading.application.strategy.StrategyConfig;
 import com.trade.trading.application.strategy.IntradayTechnicalStrategy;
 import com.trade.trading.application.strategy.IntradayTechnicalStrategyConfig;
@@ -15,7 +17,10 @@ import com.trade.trading.domain.backtest.FillPriceSource;
 import com.trade.trading.domain.model.StrategyDecision;
 import com.trade.trading.domain.model.TradingAction;
 import com.trade.trading.infrastructure.config.TradingProperties;
+import com.trade.trading.infrastructure.market.HistoricalCandleService;
+import com.trade.trading.infrastructure.persistence.OkxCandleCacheMapper;
 import com.trade.trading.port.HistoricalCandleSource;
+import com.trade.trading.port.TradingEventPublisher;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -316,6 +321,47 @@ class BacktestServiceTest {
             assertEquals(BacktestStatus.SUCCEEDED, run.getStatus(), run.getError());
             assertEquals(includeUnconfirmed ? 3 : 2, run.getCandleCount());
         }
+    }
+
+    @Test
+    void confirmedBacktestAtTheCandleLimitFetchesOnlyCompleteIntervals() {
+        var api = mock(OkxApi.class);
+        var rows = List.of(candle("2026-05-17T00:00:00Z", "100", "100", "1"),
+                candle("2026-05-17T00:01:00Z", "100", "100", "1"),
+                candle("2026-05-17T00:02:00Z", "100", "100", "1"));
+        when(api.getHistoryCandles(any())).thenReturn(OkxResponse.success(rows));
+        var history = new HistoricalCandleService(api, mock(OkxCandleCacheMapper.class),
+                mock(TradingEventPublisher.class));
+        var strategy = new CapturingStrategy();
+        var properties = properties(strategy.type());
+        var service = new BacktestService(history, new TradingStrategyRegistry(List.of(strategy), properties),
+                properties, Runnable::run);
+
+        var run = service.start(request().setTo(Instant.parse("2026-05-17T00:02:30Z")).setMaxCandles(2));
+
+        assertEquals(BacktestStatus.SUCCEEDED, run.getStatus(), run.getError());
+        assertEquals(2, run.getCandleCount());
+        assertEquals(Instant.parse("2026-05-17T00:01:00Z"), run.getLastCandleAt());
+        assertEquals(Instant.parse("2026-05-17T00:02:30Z"), run.getRequest().getTo());
+    }
+
+    @Test
+    void subMillisecondBoundsExcludeAnEarlierOpenAndIncludeTheLastRequestedPartialBar() {
+        var strategy = new CapturingStrategy();
+        var properties = properties(strategy.type());
+        HistoricalCandleSource history = (inst, bar, from, to, limit) -> List.of(
+                candle("2026-05-17T00:00:00Z", "100", "100", "1"),
+                candle("2026-05-17T00:01:00Z", "100", "100", "1"),
+                candle("2026-05-17T00:02:00Z", "100", "100", "0"));
+        var service = new BacktestService(history, new TradingStrategyRegistry(List.of(strategy), properties),
+                properties, Runnable::run);
+
+        var run = service.start(request().setFrom(Instant.parse("2026-05-17T00:00:00.000000001Z"))
+                .setTo(Instant.parse("2026-05-17T00:02:00.000000001Z")).setIncludeUnconfirmed(true).setMaxCandles(2));
+
+        assertEquals(BacktestStatus.SUCCEEDED, run.getStatus(), run.getError());
+        assertEquals(Instant.parse("2026-05-17T00:01:00Z"), run.getFirstCandleAt());
+        assertEquals(Instant.parse("2026-05-17T00:02:00Z"), run.getLastCandleAt());
     }
 
     @Test

@@ -21,7 +21,7 @@ class OkxClientSafetyTest {
     private static final String SENSITIVE = "synthetic-private-account-content";
 
     @ParameterizedTest
-    @CsvSource({"400,51000", "400,50014", "401,50113"})
+    @CsvSource({"400,51000", "400,50014", "401,50113", "429,50011"})
     void explicitOrderRefusalRetainsOnlyTheProviderCode(int httpStatus, String code) throws Exception {
         var request = new PlaceOrderReq().setClOrdId("this-order");
         for (String body : java.util.List.of(
@@ -47,6 +47,11 @@ class OkxClientSafetyTest {
         }
         var serverError = clientReturning(500, "{\"code\":\"51000\"}");
         assertThrows(RuntimeException.class, () -> serverError.post(OkxEndpoints.TRADE_ORDER, request, false, OrderActionResp.class));
+        for (String body : java.util.List.of("{\"code\":\"50013\"}", "{\"code\":\"1\",\"data\":["
+                + "{\"sCode\":\"50011\",\"clOrdId\":\"another-order\"}]}")) {
+            var client = clientReturning(429, body);
+            assertThrows(RuntimeException.class, () -> client.post(OkxEndpoints.TRADE_ORDER, request, false, OrderActionResp.class));
+        }
     }
 
     @Test

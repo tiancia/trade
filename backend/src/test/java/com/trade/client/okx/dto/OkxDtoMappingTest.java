@@ -6,11 +6,40 @@ import com.trade.client.okx.dto.OkxResponse;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 class OkxDtoMappingTest {
 
     private final ObjectMapper objectMapper = new ObjectMapper();
+
+    @Test
+    void mapsExchangeTimestampsOnOrderPositionAndBalanceSnapshots() throws Exception {
+        String json = """
+                {"code":"0","data":[{"cTime":"1000","uTime":"3000","fillTime":"2000",
+                "details":[{"ccy":"BTC","uTime":"2500"}]}]}
+                """;
+        OrderInfoResp order = read(json, OrderInfoResp.class).getData().getFirst();
+        assertEquals("1000", order.getCTime());
+        assertEquals("3000", order.getUTime());
+        assertEquals("2000", order.getFillTime());
+        PositionResp position = read(json, PositionResp.class).getData().getFirst();
+        assertEquals("1000", position.getCTime());
+        assertEquals("3000", position.getUTime());
+        AccountBalanceResp account = read(json, AccountBalanceResp.class).getData().getFirst();
+        assertEquals("3000", account.getUTime());
+        assertEquals("2500", account.getDetails().getFirst().getUTime());
+    }
+
+    @Test
+    void readsLegacyTimestampNamesAndWritesCanonicalExchangeFields() throws Exception {
+        var order = objectMapper.readValue("{\"ctime\":\"1000\",\"utime\":\"3000\"}", OrderInfoResp.class);
+        var output = objectMapper.valueToTree(order);
+        assertEquals("1000", output.path("cTime").asText());
+        assertEquals("3000", output.path("uTime").asText());
+        assertFalse(output.has("ctime"));
+        assertFalse(output.has("utime"));
+    }
 
     @Test
     void mapsCancelAllAfterTimerConfirmation() throws Exception {

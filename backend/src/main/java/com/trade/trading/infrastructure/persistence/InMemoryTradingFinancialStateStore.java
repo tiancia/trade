@@ -138,7 +138,8 @@ public class InMemoryTradingFinancialStateStore implements TradingFinancialState
             BigDecimal fee,
             String feeCcy,
             String exchangeState,
-            Instant exchangeUpdatedAt
+            Instant exchangeUpdatedAt,
+            Instant filledAt
     ) {
         FillCheckpoint previous = fills.getOrDefault(
                 orderId,
@@ -155,8 +156,7 @@ public class InMemoryTradingFinancialStateStore implements TradingFinancialState
         TradingPositionState position = currentPosition(accountScope, instId);
         var next = "buy".equalsIgnoreCase(side) ? position.buy(delta, costDelta) : position.applySellFill(delta);
         TradingRiskState risk = copyRisk(risks.get(accountScope));
-        risk.setLastTradeTime(RiskStateTransitions.latestTradeTime(risk.getLastTradeTime(),
-                exchangeUpdatedAt == null ? Instant.now() : exchangeUpdatedAt));
+        risk.setLastTradeTime(RiskStateTransitions.latestTradeTime(risk.getLastTradeTime(), filledAt));
         positions.put(key(accountScope, instId), next);
         fills.put(orderId, new FillCheckpoint(side, observedFill, observedPosition, observedCost));
         risks.put(accountScope, risk);

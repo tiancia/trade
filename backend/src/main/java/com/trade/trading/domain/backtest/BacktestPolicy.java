@@ -1,6 +1,7 @@
 package com.trade.trading.domain.backtest;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.Map;
 
 /** Request eligibility and financial assumptions for reproducible simulations. */
@@ -86,20 +87,24 @@ public final class BacktestPolicy {
     }
 
     public static long firstCandleTimestamp(BacktestRequest request) {
-        return ceilingBoundary(request.getFrom().toEpochMilli(), barDurationMillis(request.getBar()));
+        return ceilingBoundary(request.getFrom(), barDurationMillis(request.getBar()));
+    }
+
+    public static long endCandleTimestampExclusive(BacktestRequest request) {
+        long interval = barDurationMillis(request.getBar());
+        return request.isIncludeUnconfirmed()
+                ? ceilingBoundary(request.getTo(), interval)
+                : Math.floorDiv(request.getTo().toEpochMilli(), interval) * interval;
     }
 
     public static long expectedCandleCount(BacktestRequest request) {
-        long interval = barDurationMillis(request.getBar());
-        long end = request.isIncludeUnconfirmed()
-                ? ceilingBoundary(request.getTo().toEpochMilli(), interval)
-                : Math.floorDiv(request.getTo().toEpochMilli(), interval) * interval;
-        return Math.max(0L, (end - firstCandleTimestamp(request)) / interval);
+        long span = endCandleTimestampExclusive(request) - firstCandleTimestamp(request);
+        return Math.max(0L, span / barDurationMillis(request.getBar()));
     }
 
-    private static long ceilingBoundary(long timestamp, long interval) {
-        long floor = Math.floorDiv(timestamp, interval) * interval;
-        return floor == timestamp ? floor : floor + interval;
+    private static long ceilingBoundary(Instant time, long interval) {
+        long floor = Math.floorDiv(time.toEpochMilli(), interval) * interval;
+        return time.equals(Instant.ofEpochMilli(floor)) ? floor : floor + interval;
     }
     private static void requirePositive(BigDecimal value, String field) {
         if (value.signum() <= 0) {
