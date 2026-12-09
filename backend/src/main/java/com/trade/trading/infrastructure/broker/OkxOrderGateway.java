@@ -63,10 +63,12 @@ public class OkxOrderGateway implements ExchangeOrderGateway {
 
     private static boolean ambiguousCode(String code) {
         String baseCode = code == null ? "" : code.split("_", 2)[0];
-        // Duplicate identities and exchange timeouts require reconciliation.
-        return "50004".equals(baseCode) || "50026".equals(baseCode)
-                || "50001".equals(baseCode) || "50013".equals(baseCode) || "50071".equals(baseCode)
-                || "51016".equals(baseCode) || "51149".equals(baseCode);
+        return switch (baseCode) {
+            // A repeated request or an existing ID can refer to an already accepted order.
+            case "50042", "50071", "51011", "51016",
+                 "50001", "50004", "50013", "50026", "51149" -> true;
+            default -> false;
+        };
     }
 
     private static boolean isErrorCode(String code) {

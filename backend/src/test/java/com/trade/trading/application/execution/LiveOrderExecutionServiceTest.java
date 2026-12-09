@@ -347,14 +347,15 @@ class LiveOrderExecutionServiceTest {
         verify(okx, times(2)).placeOrder(any());
     }
 
-    @Test
-    void duplicateClientOrderIdKeepsTheOriginalOrderUnresolved() {
+    @ParameterizedTest
+    @ValueSource(strings = {"50042", "50071", "51011", "51016"})
+    void duplicateSubmissionKeepsTheOriginalOrderUnresolved(String code) {
         assertAmbiguousResponseBlocksNextSignal(request ->
-                OkxResponse.fail("51016", "Client order ID already exists"));
+                OkxResponse.fail(code, "Duplicate submission"));
         assertAmbiguousResponseBlocksNextSignal(request ->
-                orderAcknowledgement("1", "51016", request.getClOrdId(), ""));
+                orderAcknowledgement("1", code, request.getClOrdId(), ""));
         assertAmbiguousResponseBlocksNextSignal(request ->
-                orderAcknowledgement("1", "51016_1000", request.getClOrdId(), ""));
+                orderAcknowledgement("1", code + "_1000", request.getClOrdId(), ""));
     }
 
     @Test
@@ -396,10 +397,11 @@ class LiveOrderExecutionServiceTest {
         assertEquals(OrderStatus.REJECTED.name(), record.getOrderStatus());
     }
 
-    @Test
-    void duplicateClientOrderIdCanReconcileTheExistingFillWithoutResubmitting() {
+    @ParameterizedTest
+    @ValueSource(strings = {"50042", "51011", "51016"})
+    void duplicateSubmissionCanReconcileTheExistingFillWithoutResubmitting(String code) {
         OkxApi okx = mock(OkxApi.class);
-        when(okx.placeOrder(any())).thenReturn(OkxResponse.fail("51016", "Client order ID already exists"));
+        when(okx.placeOrder(any())).thenReturn(OkxResponse.fail(code, "Duplicate submission"));
         when(okx.getOrder(any())).thenAnswer(invocation -> {
             OrderQueryReq query = invocation.getArgument(0);
             OrderInfoResp existing = filledOrder("buy", "0.002", "50000");
