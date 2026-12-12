@@ -9,11 +9,23 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.util.List;
 import java.util.Map;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 class TradingAiControllerTest {
+    @Test void researchModeReportsRecommendationOnlyWithoutChangingTheGlobalSwitch() {
+        var ai = new TradingAiProperties();
+        ai.setEnabled(true);
+        ai.setAutoApply(true);
+        var advisor = mock(TradingAiAdvisor.class);
+        when(advisor.assessmentStatus()).thenReturn(Map.of("manualReviewRequired", true));
+        var status = new TradingAiController(advisor, ai, new TradingProperties()).status();
+        assertEquals(true, status.get("autoApply"));
+        assertEquals(false, status.get("autoApplyEligible"));
+    }
+
     @Test void statusNeverExposesCredentialsAndLiveCanAutoApply() throws Exception {
         var ai = new TradingAiProperties(); ai.setEnabled(true); ai.setAutoApply(true);
         ai.getTelegram().getClient().setBotToken("222:private-test-value");

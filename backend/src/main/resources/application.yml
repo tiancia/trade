@@ -629,6 +629,36 @@ trade:
           stop-loss-percent: "0.004"
           take-profit-percent: "0.012"
           buy-quote-amount: "10"
+      # BTC-USDT 历史筛选的研究候选，其他币种回测参数见 docs/trading/BACKTEST.md。
+      # 两种模式都保留人工选择，Trading AI 只给建议。
+      - id: intraday-rsi-recovery-15m
+        type: intraday-technical
+        enabled: true
+        bar: 15m
+        params:
+          mode: RSI_RECOVERY
+          bollinger-period: 96
+          trend-min-adx: "20"
+          entry-rsi-min: "30"
+          entry-rsi-max: "45"
+          min-volume-ratio: "2"
+          stop-loss-percent: "0.02"
+          take-profit-percent: "0.05"
+          buy-quote-amount: "10"
+      - id: intraday-failed-breakdown-15m
+        type: intraday-technical
+        enabled: true
+        bar: 15m
+        params:
+          mode: FAILED_BREAKDOWN
+          breakout-period: 96
+          entry-rsi-min: "10"
+          entry-rsi-max: "45"
+          min-volume-ratio: "1"
+          max-atr-percent: "0.01"
+          stop-loss-percent: "0.02"
+          take-profit-percent: "0.05"
+          buy-quote-amount: "10"
     # 旧策略常规评估间隔；新15m策略额外使用每分钟event-scan，不依赖旧价量事件。
     decision-fixed-delay-ms: 1800000
     # 本轮市场事件扫描结束后等待的毫秒数；60000 = 1 分钟。

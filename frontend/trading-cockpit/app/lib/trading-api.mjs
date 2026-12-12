@@ -86,8 +86,43 @@ export function formatDateTimeLocal(value) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
+// Frozen inputs from docs/trading/BACKTEST.md. Supply every parameter so a later edit
+// of the saved configuration cannot silently change the historical comparison.
+const researchBase = {
+  "ema-fast-period": 9, "ema-slow-period": 21, "rsi-period": 14, "atr-period": 14, "adx-period": 14,
+  "bollinger-period": 20, "bollinger-deviations": 2, "breakout-period": 20, "volume-period": 20,
+  "trend-min-adx": 18, "range-max-adx": 20, "entry-rsi-max": 45, "min-volume-ratio": 1,
+  "min-atr-percent": 0.0015, "max-atr-percent": 0.03, "max-entry-extension-atr": 2.5,
+  "stop-loss-percent": 0.02, "take-profit-percent": 0.05, "estimated-slippage-rate": 0.0002,
+  "min-net-reward-percent": 0.003, "buy-quote-amount": 10,
+};
+const recovery = { ...researchBase, mode: "RSI_RECOVERY", "trend-min-adx": 20, "bollinger-period": 96 };
+const reclaim = { ...researchBase, mode: "FAILED_BREAKDOWN", "breakout-period": 96, "entry-rsi-min": 10 };
+
+/** @param {string} strategyId @param {string} instId */
+export function researchParameters(strategyId, instId) {
+  if (strategyId === "intraday-rsi-recovery-15m") {
+    switch (instId) {
+      case "BTC-USDT": return { ...recovery, "entry-rsi-min": 30, "min-volume-ratio": 2 };
+      case "ETH-USDT": return { ...recovery, "entry-rsi-min": 35, "bollinger-period": 48,
+        "stop-loss-percent": 0.008, "take-profit-percent": 0.02 };
+      case "SOL-USDT": return { ...recovery, "entry-rsi-min": 35, "min-volume-ratio": 1.5,
+        "max-atr-percent": 0.014, "stop-loss-percent": 0.028, "take-profit-percent": 0.07 };
+    }
+  }
+  if (strategyId === "intraday-failed-breakdown-15m") {
+    switch (instId) {
+      case "BTC-USDT": return { ...reclaim, "max-atr-percent": 0.01 };
+      case "ETH-USDT": return { ...reclaim, "breakout-period": 48, "entry-rsi-max": 35, "min-volume-ratio": 2 };
+      case "SOL-USDT": return { ...reclaim, "min-volume-ratio": 2, "max-atr-percent": 0.016,
+        "stop-loss-percent": 0.032, "take-profit-percent": 0.08 };
+    }
+  }
+  return null;
+}
+
 /**
- * @param {{strategyId: string, instId: string, bar: string, initialCash: string | number, from: string, to: string}} values
+ * @param {{strategyId: string, instId: string, bar: string, initialCash: string | number, from: string, to: string, useResearchParameters?: boolean}} values
  */
 export function buildBacktestPayload(values) {
   const strategyId = values.strategyId.trim();
@@ -105,6 +140,8 @@ export function buildBacktestPayload(values) {
 
   const initialCash = Number(values.initialCash);
   if (!Number.isFinite(initialCash) || initialCash <= 0) throw new Error("初始资金必须大于 0");
+  const overrides = values.useResearchParameters && bar === "15m" ? researchParameters(strategyId, instId) : null;
+  if (values.useResearchParameters && !overrides) throw new Error("该策略、标的或周期没有对应的研究参数");
 
   return {
     strategyId,
@@ -117,7 +154,8 @@ export function buildBacktestPayload(values) {
     slippageRate: 0.0002,
     forceCloseAtEnd: true,
     includeUnconfirmed: false,
-    maxCandles: 10_000,
+    maxCandles: bar === "15m" ? 50_000 : 10_000,
+    ...(overrides && { parameterOverrides: overrides }),
   };
 }
 
@@ -152,6 +190,8 @@ export const intradayModes = [
   { value: "TREND_PULLBACK", label: "趋势回踩", description: "上升趋势中，回踩后重新收上快 EMA，并由 RSI 回升确认。" },
   { value: "VOLUME_BREAKOUT", label: "放量突破", description: "趋势与量能确认后，收盘价突破此前窗口的最高价。" },
   { value: "RANGE_REVERSION", label: "区间回归", description: "低 ADX 区间中，价格从布林下轨外收回，向中轨回归。" },
+  { value: "RSI_RECOVERY", label: "RSI 超卖恢复", description: "下跌趋势中，RSI 从下方穿过入场下限，回到布林中轨退出。研究模式，AI 仅给建议。" },
+  { value: "FAILED_BREAKDOWN", label: "假跌破收回", description: "跌破前低后收回，收盘位于本根振幅上半区，回到通道中点退出。研究模式，AI 仅给建议。" },
 ];
 
 /** @type {ParameterField[]} */
@@ -163,7 +203,7 @@ export const intradayParameterFields = [
   { key: "adx-period", label: "ADX 周期", hint: "Wilder 趋势强度，2–100 根", min: 2, max: 100, step: "1", integer: true },
   { key: "bollinger-period", label: "布林带周期", hint: "2–100 根，总体标准差", min: 2, max: 100, step: "1", integer: true },
   { key: "bollinger-deviations", label: "布林带标准差倍数", hint: "例如 2 表示上下各 2 倍标准差", min: 0, max: 5, step: "any" },
-  { key: "breakout-period", label: "突破观察周期", hint: "此前 2–100 根最高价，排除当前 K 线", min: 2, max: 100, step: "1", integer: true },
+  { key: "breakout-period", label: "突破观察周期", hint: "此前 2–100 根最高价和最低价，排除当前 K 线", min: 2, max: 100, step: "1", integer: true },
   { key: "volume-period", label: "量能基准周期", hint: "此前 2–100 根均量，排除当前 K 线", min: 2, max: 100, step: "1", integer: true },
   { key: "trend-min-adx", label: "趋势最低 ADX", hint: "大于 0、至多 100 分，例如 18；不是 18%", min: 0, max: 100, step: "any" },
   { key: "range-max-adx", label: "区间最高 ADX", hint: "大于 0、至多 100 分，例如 20；不是百分比", min: 0, max: 100, step: "any" },
@@ -212,9 +252,11 @@ export function decisionIndicatorEntries(metadata) {
     ["volumeSpikeRatio", "成交量倍数"], ["volumeSpikeThresholdMultiplier", "放量门槛（倍）"],
     ["floatingLossPercent", "持仓浮动盈亏率", true], ["floatingLossThresholdPercent", "浮亏退出幅度", true],
     ["close", "信号收盘价"], ["emaFast", "快 EMA"], ["emaSlow", "慢 EMA"],
-    ["rsi", "RSI 分数"], ["atr", "ATR"], ["atrPercent", "ATR / 收盘价", true],
+    ["previousRsi", "上一根 RSI"], ["rsi", "RSI 分数"], ["entryRsiMin", "RSI 入场下限"],
+    ["atr", "ATR"], ["atrPercent", "ATR / 收盘价", true],
     ["adx", "ADX 分数"], ["bollingerMiddle", "布林中轨"], ["bollingerUpper", "布林上轨"],
-    ["bollingerLower", "布林下轨"], ["donchianHigh", "此前窗口最高价"], ["volumeRatio", "量比"],
+    ["bollingerLower", "布林下轨"], ["donchianHigh", "此前窗口最高价"], ["donchianLow", "此前窗口最低价"],
+    ["donchianMiddle", "通道中点"], ["signalLow", "信号最低价"], ["signalHigh", "信号最高价"], ["volumeRatio", "量比"],
     ["stopPrice", "收盘止损参考价"], ["takeProfitPrice", "收盘止盈参考价"],
     ["positionReturnPercent", "持仓收益", true], ["estimatedRoundTripCostPercent", "预估双边成本", true],
     ["plannedNetRewardPercent", "计划净收益", true], ["plannedNetRewardRiskRatio", "计划净盈亏比"],

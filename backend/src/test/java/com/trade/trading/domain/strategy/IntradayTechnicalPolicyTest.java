@@ -19,7 +19,7 @@ class IntradayTechnicalPolicyTest {
     private static TechnicalIndicators.Snapshot snapshot(double previousClose, double adx, double rsi, double close,
                                                           double middle, double previousLower, double high) {
         return new TechnicalIndicators.Snapshot(close, previousClose, 100, 99, 100, rsi, rsi - 2, 1,
-                adx, middle, middle + 2, middle - 2, previousLower, high, 1.5);
+                adx, middle, middle + 2, middle - 2, previousLower, high, 97, close + 1, close - 1, 1.5);
     }
     private IntradayTechnicalPolicy.Result evaluate(TechnicalIndicators.Snapshot s, IntradayTechnicalPolicy.Mode mode) {
         return policy.evaluate(s, settings(mode), false, 0, .0024, 1.5, .001);
@@ -51,5 +51,51 @@ class IntradayTechnicalPolicyTest {
         var hold = policy.evaluate(snapshot(100, 24, 62, 101, 100, 98, 100.8), config, true, 100, .0024, 1.5, .001);
         assertEquals(IntradayTechnicalPolicy.Action.HOLD, hold.action());
         assertTrue(hold.reason().contains("no pyramiding"));
+    }
+
+    private static TechnicalIndicators.Snapshot rebound(double close, double previousRsi, double low,
+                                                        double high, double middle) {
+        return new TechnicalIndicators.Snapshot(close, 99, 101, 103, 102, 20, previousRsi, 1, 25,
+                middle, middle + 4, middle - 4, middle - 5, 109, 99, high, low, 2);
+    }
+
+    @Test void recoveryRequiresFreshRsiCrossAndEnoughRoomToTheRollingMean() {
+        var mode = IntradayTechnicalPolicy.Mode.RSI_RECOVERY;
+        var crossed = rebound(100, 19, 99, 101, 104);
+        var buy = evaluate(crossed, mode);
+        assertEquals(IntradayTechnicalPolicy.Action.ENTER, buy.action());
+        assertEquals(19.0, buy.metadata().get("previousRsi"));
+        assertEquals(IntradayTechnicalPolicy.Action.HOLD, evaluate(rebound(100, 20, 99, 101, 104), mode).action());
+        assertEquals(IntradayTechnicalPolicy.Action.HOLD, evaluate(rebound(100, 19, 99, 101, 101), mode).action());
+        assertEquals(IntradayTechnicalPolicy.Action.HOLD, evaluate(snapshot(99, 25, 20, 100, 104, 99, 109), mode).action());
+    }
+
+    @Test void failedBreakdownRequiresStrictBreachReclaimAndUpperHalfClose() {
+        var mode = IntradayTechnicalPolicy.Mode.FAILED_BREAKDOWN;
+        var reclaimed = rebound(100, 18, 98, 102, 100.1);
+        var buy = evaluate(reclaimed, mode);
+        assertEquals(IntradayTechnicalPolicy.Action.ENTER, buy.action());
+        assertEquals(104.0, buy.metadata().get("donchianMiddle"));
+        assertEquals(IntradayTechnicalPolicy.Action.HOLD, evaluate(rebound(100, 18, 99, 101, 106), mode).action());
+        assertEquals(IntradayTechnicalPolicy.Action.HOLD, evaluate(rebound(99, 18, 98, 100, 106), mode).action());
+        assertEquals(IntradayTechnicalPolicy.Action.HOLD, evaluate(rebound(100, 18, 98, 103, 106), mode).action());
+        assertEquals(IntradayTechnicalPolicy.Action.HOLD, evaluate(rebound(103, 18, 98, 104, 106), mode).action());
+        assertEquals(IntradayTechnicalPolicy.Action.HOLD,
+                policy.evaluate(reclaimed, settings(mode), false, 0, .015, 1.5, .001).action());
+    }
+
+    @Test void reversionPositionsIgnoreSlowEmaAndExitAtTheirOwnMidpointOrStop() {
+        for (var mode : new IntradayTechnicalPolicy.Mode[]{IntradayTechnicalPolicy.Mode.RSI_RECOVERY,
+                IntradayTechnicalPolicy.Mode.FAILED_BREAKDOWN}) {
+            var held = policy.evaluate(rebound(100, 18, 98, 102, 101), settings(mode), true, 100, .0024, 1.5, .001);
+            assertEquals(IntradayTechnicalPolicy.Action.HOLD, held.action());
+            var atMean = mode == IntradayTechnicalPolicy.Mode.RSI_RECOVERY
+                    ? rebound(100, 18, 98, 102, 100) : rebound(104, 18, 98, 105, 107);
+            var exit = policy.evaluate(atMean, settings(mode), true, atMean.close(), .0024, 1.5, .001);
+            assertEquals(IntradayTechnicalPolicy.Action.EXIT, exit.action());
+            assertTrue(exit.reason().contains("middle"));
+            var stop = policy.evaluate(rebound(99, 18, 98, 102, 101), settings(mode), true, 100, .0024, 1.5, .001);
+            assertTrue(stop.reason().contains("stop loss"));
+        }
     }
 }

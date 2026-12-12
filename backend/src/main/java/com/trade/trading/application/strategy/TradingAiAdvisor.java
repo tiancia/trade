@@ -18,6 +18,7 @@ import com.trade.trading.domain.model.TradingAiReview;
 import com.trade.trading.domain.model.TradingAiApplication;
 import com.trade.trading.domain.model.TradingDay;
 import com.trade.trading.domain.paper.PaperAccount;
+import com.trade.trading.domain.strategy.IntradayTechnicalPolicy.Mode;
 import com.trade.trading.infrastructure.config.TradingAiProperties;
 import com.trade.trading.infrastructure.config.TradingProperties;
 import org.springframework.stereotype.Service;
@@ -122,7 +123,7 @@ public class TradingAiAdvisor {
                 outcome = "STALE";
             } else if (proposal.action() == TradingAiProposal.Action.HOLD) {
                 outcome = "HELD";
-            } else if (!ai.isAutoApply()) {
+            } else if (!ai.isAutoApply() || requiresManualReview(proposal, snapshot)) {
                 outcome = "RECOMMENDED";
             } else if (proposal.confidence().compareTo(ai.getMinimumConfidence()) < 0) {
                 outcome = "LOW_CONFIDENCE";
@@ -222,6 +223,19 @@ public class TradingAiAdvisor {
         return new ApplyResult("APPLIED", application);
     }
 
+    // A mode can be reached by switching IDs or by editing the active configuration in place.
+    private static boolean requiresManualReview(TradingAiProposal proposal, Snapshot snapshot) {
+        var current = snapshot.configurations().get(snapshot.active().strategyId());
+        var target = snapshot.configurations().get(proposal.strategyId());
+        return (current != null && researchMode(current.params()))
+                || researchMode(target.params()) || researchMode(proposal.parameters());
+    }
+
+    private static boolean researchMode(Map<String, Object> params) {
+        Object mode = params.get("mode");
+        return Mode.RSI_RECOVERY.name().equals(mode) || Mode.FAILED_BREAKDOWN.name().equals(mode);
+    }
+
     private void validateProposal(TradingAiProposal p, Snapshot snapshot) {
         if (p.action() == TradingAiProposal.Action.HOLD) return;
         StrategyConfigurationVersion config = snapshot.configurations().get(p.strategyId());
@@ -285,8 +299,9 @@ public class TradingAiAdvisor {
         ActiveStrategySelection current = selection.current();
         result.put("activeStrategyId", current.strategyId());
         result.put("activeStrategyRevision", current.revision());
-        result.put("activeStrategyConfigVersion", current.strategyId() == null
-                ? null : registry.configuration(current.strategyId()).version());
+        var configuration = current.strategyId() == null ? null : registry.configuration(current.strategyId());
+        result.put("activeStrategyConfigVersion", configuration == null ? null : configuration.version());
+        result.put("manualReviewRequired", configuration != null && researchMode(configuration.params()));
         return result;
     }
 
@@ -424,7 +439,10 @@ public class TradingAiAdvisor {
                 HOLD when evidence is insufficient. SWITCH chooses an existing configured strategy without editing it.
                 TUNE directly edits supported signal and exit parameters of the active strategy within its validated
                 ranges; no per-review 6-key or +/-20% restriction. Use the smallest evidence-supported change.
-                You may also edit the intraday strategy's mode to TREND_PULLBACK, VOLUME_BREAKOUT or RANGE_REVERSION.
+                Intraday modes include TREND_PULLBACK, VOLUME_BREAKOUT and RANGE_REVERSION.
+                RSI_RECOVERY buys a fresh RSI recovery in a downtrend and exits at the Bollinger mean.
+                FAILED_BREAKDOWN requires a sweep and reclaim of the prior low and targets the channel midpoint.
+                Switching into, out of, or tuning either research mode is recommendation-only in PAPER and LIVE.
                 Do not edit order size, fees, slippage assumptions, global risk limits, confirmed-candle rules or deployment settings.
                 PAPER and LIVE both allow automatic strategy maintenance while flat with no pending orders.
                 executionMode is strictly read-only: NEVER switch PAPER/LIVE, enable live trading or create a strategy.

@@ -34,7 +34,23 @@ class TechnicalIndicatorsTest {
         assertEquals(7 - 2 * populationDeviation, result.bollingerLower(), EPSILON);
         assertEquals(6 - 2 * populationDeviation, result.previousBollingerLower(), EPSILON);
         assertEquals(7.5, result.donchianHigh(), EPSILON);
+        assertEquals(4.5, result.donchianLow(), EPSILON);
+        assertEquals(6, result.donchianMiddle(), EPSILON);
+        assertEquals(7.5, result.low(), EPSILON);
+        assertEquals(8.5, result.high(), EPSILON);
         assertEquals(80.0 / 60, result.volumeRatio(), EPSILON);
+    }
+
+    @Test
+    void signalExtremesDoNotMoveEitherDonchianBound() {
+        var candles = closes(10, 11, 12, 13, 14, 15);
+        candles.set(5, new TechnicalIndicators.Candle(5, 14, 21, 8, 15, 200));
+        var s = calculate(candles, 3);
+        assertEquals(11.5, s.donchianLow());
+        assertEquals(14.5, s.donchianHigh());
+        assertEquals(13, s.donchianMiddle());
+        assertEquals(8, s.low());
+        assertEquals(21, s.high());
     }
 
     @Test

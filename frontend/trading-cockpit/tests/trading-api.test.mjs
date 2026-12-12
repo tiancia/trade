@@ -809,6 +809,42 @@ test("backtest selections inherit the selected strategy bar", () => {
   assert.deepEqual(backtestSelectionForStrategy(undefined), { strategyId: "", bar: "1m" });
 });
 
+test("research inputs stay opt-in and reproduce complete, instrument-specific 15m snapshots", () => {
+  for (const [mode, id, coin, period, minRsi, maxRsi, volume, maxAtr, stop, target] of [
+    ["RSI_RECOVERY", "rsi-recovery", "BTC", 96, 30, 45, 2, 0.03, 0.02, 0.05],
+    ["RSI_RECOVERY", "rsi-recovery", "ETH", 48, 35, 45, 1, 0.03, 0.008, 0.02],
+    ["RSI_RECOVERY", "rsi-recovery", "SOL", 96, 35, 45, 1.5, 0.014, 0.028, 0.07],
+    ["FAILED_BREAKDOWN", "failed-breakdown", "BTC", 96, 10, 45, 1, 0.01, 0.02, 0.05],
+    ["FAILED_BREAKDOWN", "failed-breakdown", "ETH", 48, 10, 35, 2, 0.03, 0.02, 0.05],
+    ["FAILED_BREAKDOWN", "failed-breakdown", "SOL", 96, 10, 45, 2, 0.016, 0.032, 0.08],
+  ]) {
+    const values = { ...request, bar: "15m", instId: `${coin}-USDT`, strategyId: `intraday-${id}-15m` };
+    assert.equal(buildBacktestPayload(values).parameterOverrides, undefined);
+    const payload = buildBacktestPayload({ ...values, useResearchParameters: true });
+    assert.equal(payload.maxCandles, 50_000);
+    const params = payload.parameterOverrides;
+    assert.deepEqual(Object.keys(params).sort(), Object.keys(intradayParams).sort());
+    assert.equal(params.mode, mode);
+    assert.ok(intradayModes.some((item) => item.value === mode));
+    assert.equal(params[mode === "RSI_RECOVERY" ? "bollinger-period" : "breakout-period"], period);
+    assert.deepEqual([params["entry-rsi-min"], params["entry-rsi-max"], params["min-volume-ratio"], params["max-atr-percent"],
+      params["stop-loss-percent"], params["take-profit-percent"]], [minRsi, maxRsi, volume, maxAtr, stop, target]);
+  }
+  const candidate = { ...request, strategyId: "intraday-rsi-recovery-15m", bar: "15m", useResearchParameters: true };
+  for (const invalid of [{ instId: "ETH-BTC" }, { bar: "1m" }, { strategyId: "intraday-trend-15m" }]) {
+    assert.throws(() => buildBacktestPayload({ ...candidate, ...invalid }), /没有对应的研究参数/);
+  }
+});
+
+test("recovery and failed breakdown show the indicators used for confirmation", () => {
+  const entries = decisionIndicatorEntries({ previousRsi: 29, entryRsiMin: 30, signalLow: 92,
+    signalHigh: 96, donchianLow: 93, donchianMiddle: 100 });
+  assert.deepEqual(Object.fromEntries(entries.map(({ label, value }) => [label, value])), {
+    "上一根 RSI": "29", "RSI 入场下限": "30", "信号最低价": "92", "信号最高价": "96",
+    "此前窗口最低价": "93", "通道中点": "100",
+  });
+});
+
 test("recorded technical indicators distinguish score units and fractional percentages", () => {
   const entries = decisionIndicatorEntries({ emaFast: 100, rsi: 62, adx: 18, atrPercent: 0.0015,
     volumeRatio: 1.2, stopPrice: "98.5", plannedNetRewardPercent: 0.003, unknown: 25,

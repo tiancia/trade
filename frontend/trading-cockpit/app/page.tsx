@@ -31,7 +31,7 @@ import {
   Zap,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { aiReviewScheduleLabel, apiTimestampMillis, backtestSelectionForStrategy, buildBacktestPayload, buildPaperSessionPayload, buildStrategyParametersPayload, createJsonRequestHeaders, decisionIndicatorEntries, filterConfigurationEvents, formatDateTimeLocal, formatReturnFraction, formatTradingTimestamp, intradayModes, marketDataIsFresh, appendCursorPage, refreshCursorPage, parameterFieldsForStrategy, reconcileCockpitRefresh } from "./lib/trading-api.mjs";
+import { aiReviewScheduleLabel, apiTimestampMillis, backtestSelectionForStrategy, buildBacktestPayload, buildPaperSessionPayload, buildStrategyParametersPayload, createJsonRequestHeaders, decisionIndicatorEntries, filterConfigurationEvents, formatDateTimeLocal, formatReturnFraction, formatTradingTimestamp, intradayModes, marketDataIsFresh, appendCursorPage, refreshCursorPage, parameterFieldsForStrategy, reconcileCockpitRefresh, researchParameters } from "./lib/trading-api.mjs";
 
 type View = "overview" | "strategies" | "events" | "backtests";
 type ApiTimestamp = string | number;
@@ -456,6 +456,8 @@ export default function Home() {
   const [backtestRange, setBacktestRange] = useState({ from: "", to: "" });
   const [backtestSelection, setBacktestSelection] = useState({ strategyId: "", bar: "1m" });
   const [backtestInstrument, setBacktestInstrument] = useState("BTC-USDT");
+  const hasResearchParameters = backtestOpen && backtestSelection.bar === "15m"
+    && researchParameters(backtestSelection.strategyId, backtestInstrument.trim()) !== null;
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   // SSR and the first browser render share placeholders until hydration finishes.
@@ -772,6 +774,7 @@ export default function Home() {
         instId: String(data.get("instId") ?? ""),
         bar: String(data.get("bar") ?? ""),
         initialCash: Number(data.get("initialCash")),
+        useResearchParameters: data.get("parameters") === "research",
         from: String(data.get("from") ?? ""),
         to: String(data.get("to") ?? ""),
       });
@@ -1042,10 +1045,21 @@ export default function Home() {
             <div className="form-modal-heading"><div><span className="panel-kicker">REPRODUCIBLE LAB</span><h2 id="backtest-title">创建策略回测</h2><p>使用后端的历史 K 线与执行模型验证当前策略。</p></div><button className="icon-button" onClick={() => setBacktestOpen(false)} aria-label="关闭"><X size={18} /></button></div>
             <form onSubmit={submitBacktest}>
               <label><span>策略</span><select name="strategyId" value={backtestSelection.strategyId} onChange={(event) => setBacktestSelection(backtestSelectionForStrategy(snapshot.strategies.find((strategy) => strategy.id === event.target.value)))}>{snapshot.strategies.map((strategy) => <option key={strategy.id} value={strategy.id}>{strategy.id}</option>)}</select></label>
-              <div className="form-row"><label><span>交易标的</span><input name="instId" required value={backtestInstrument} onChange={(event) => setBacktestInstrument(event.target.value.toUpperCase())} placeholder="例如 BTC-USDT" /></label><label><span>K 线周期</span><select name="bar" value={backtestSelection.bar} onChange={(event) => setBacktestSelection((current) => ({ ...current, bar: event.target.value }))}>{(snapshot.strategies.find((strategy) => strategy.id === backtestSelection.strategyId)?.type === "intraday-technical" ? ["15m"] : ["1m", "5m", "15m"]).map((bar) => <option key={bar}>{bar}</option>)}</select></label></div>
+              <div className="form-row instrument-row"><label><span>交易标的</span><input name="instId" required value={backtestInstrument} onChange={(event) => setBacktestInstrument(event.target.value.toUpperCase())} placeholder="例如 BTC-USDT" /></label><label><span>K 线周期</span><select name="bar" value={backtestSelection.bar} onChange={(event) => setBacktestSelection((current) => ({ ...current, bar: event.target.value }))}>{(snapshot.strategies.find((strategy) => strategy.id === backtestSelection.strategyId)?.type === "intraday-technical" ? ["15m"] : ["1m", "5m", "15m"]).map((bar) => <option key={bar}>{bar}</option>)}</select></label></div>
               <div className="form-row"><label><span>开始时间（本地时间）</span><input name="from" type="datetime-local" required defaultValue={backtestRange.from} /></label><label><span>结束时间（本地时间）</span><input name="to" type="datetime-local" required defaultValue={backtestRange.to} /></label></div>
-              <label><span>初始资金（{backtestInstrument.split("-")[1] || snapshot.runtime.quoteCcy || "USDT"}）</span><input name="initialCash" type="number" min="0" step="any" required defaultValue={paperCurrent?.initialCash ?? 1000} /></label>
-              <div className="safety-note"><ShieldCheck size={17} /><p><strong>安全执行</strong>回测仅使用模拟 Broker，不会触发真实下单。</p></div>
+              <div className={hasResearchParameters ? "form-row" : undefined}>
+                <label><span>初始资金（{backtestInstrument.split("-")[1] || snapshot.runtime.quoteCcy || "USDT"}）</span><input name="initialCash" type="number" min="0" step="any" required defaultValue={paperCurrent?.initialCash ?? 1000} /></label>
+                {hasResearchParameters && <label key={`${backtestSelection.strategyId}/${backtestInstrument}`}>
+                  <span>参数来源（仅本次回测）</span>
+                  <select name="parameters" defaultValue="current">
+                    <option value="current">当前策略版本</option>
+                    <option value="research">{backtestInstrument.trim()} 历史研究参数</option>
+                  </select>
+                </label>}
+              </div>
+              <div className="safety-note"><ShieldCheck size={17} /><p><strong>仅模拟成交，不会真实下单</strong>{hasResearchParameters
+                ? "研究参数每次买入 10 USDT，样本较少。回测不会修改已保存的策略。"
+                : "回测使用所选策略的当前参数，计入手续费和滑点。"}</p></div>
               <div className="form-actions"><button type="button" className="secondary-button" onClick={() => setBacktestOpen(false)}>取消</button><button type="submit" className="primary-button" disabled={backtestPending}>{backtestPending ? <LoaderCircle size={15} className="spin" /> : <Play size={15} />}开始回测</button></div>
             </form>
           </section>

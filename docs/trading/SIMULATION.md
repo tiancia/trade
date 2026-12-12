@@ -28,13 +28,19 @@
 
 已有 OKX `getCandles` / `history-candles` 公共接口和 business WebSocket 支持 15m，无需新交易接口或额外 API 权限。图表/WS 支持 1m、5m、15m、1H、4H；决策上下文显式承载 1m、5m、15m，未知周期不回退成 1m。公开周期和完成标记以 [OKX 文档](https://app.okx.com/docs-v5/en/#order-book-trading-market-data-get-candlesticks) 为准。
 
-新实例追加在旧实例之后；部署不自动修改现有活动选择和已保存参数。三个实例共享 `intraday-technical` 类型，通过 `mode` 使用不同规则，均限定现货多头、确认收盘的 15m K 线：
+五个实例共享 `intraday-technical` 类型，通过 `mode` 选择规则。只做现货多头，只使用已收盘 15m K 线。新增实例排在原有实例之后，保留已有的活动选择和已保存参数。
 
 | 实例 | 入场条件 | 候选止损 / 止盈 |
 | --- | --- | --- |
 | `intraday-trend-15m` | EMA9 > EMA21，ADX≥18，价格从EMA9下方收回，RSI上升且45–68，量比≥1 | 0.6% / 1.8% |
 | `intraday-breakout-15m` | 收盘突破此前20根最高价，EMA顺势、ADX≥20，RSI50–72，量比≥1.3 | 0.6% / 1.8% |
 | `intraday-range-15m` | ADX≤20，价格从布林下轨之外收回，RSI上升且20–45，量比≥0.8 | 0.4% / 1.2%，回到布林中轨也退出 |
+| `intraday-rsi-recovery-15m` | EMA9 < EMA21、ADX≥20，上一根 RSI < 30，本根 RSI 回到 30–45，量比≥2 | 2% / 5%，回到 96 根布林中轨也退出 |
+| `intraday-failed-breakdown-15m` | 最低价严格跌破此前 96 根低点，收盘严格高于前低且在本根振幅上半区（含中点），RSI 10–45，量比≥1，ATR/价格≤1% | 2% / 5%，回到此前 96 根最高与最低价的中点也退出 |
+
+后两项是手动选择的研究候选。上表使用 BTC-USDT 初始参数，切换实时标的不会替换参数或同时启动多币交易。ETH、SOL 等币种的[历史对照参数](BACKTEST.md#按币种复现研究参数)仅在创建回测时显式选用。涉及这两个模式的 AI 切换和调参只生成建议。手动激活后仍会根据当前 PAPER 或 LIVE 模式和既有授权执行。
+
+`RSI_RECOVERY` 使用 `entry-rsi-min` 作为上穿阈值，`bollinger-period` 决定均价窗口。`FAILED_BREAKDOWN` 使用 `breakout-period` 计算不含信号根的唐奇安通道。两种模式都用各自的滚动中点和固定止盈目标中较近者估算入场收益，回升空间不足时不买入。持仓时优先检查固定止损止盈，跌在慢 EMA 下方本身不触发卖出。中点会随新 K 线移动，触及中点也可能亏损。
 
 共同指标默认 EMA9/21、Wilder RSI14/ATR14/ADX14、20根布林带（总体标准差，2倍）、20根唐奇安前高和20根历史均量。唐奇安和均量排除信号根。实时和回测均固定取末尾 `max(3×慢EMA周期, 指标最低历史需求)` 根确认 K 线计算，默认63根，避免历史长度不同导致计算口径漂移。入场与指标退出遇到时间缺口、无效 OHLCV、过期/未来 K 线或历史不足时 HOLD。已有可交易持仓的固定止损止盈独立检查最新一根有效、已收盘且新鲜的15m OHLC，不因旧指标历史缺口、成交量异常或暖机不足而跳过；最新价格非法、未来、过期，或同一最新时间戳有多条确认记录时，策略返回 HOLD。该退出的metadata带 `priceProtectionOnly=true`。`trade.trading.fifteen-minute-candle-limit` / `TRADE_TRADING_FIFTEEN_MINUTE_CANDLE_LIMIT` 默认200，允许2–300；参数预热要求不能超过采集上限减一。
 

@@ -24,8 +24,15 @@ public final class TechnicalIndicators {
             double bollingerLower,
             double previousBollingerLower,
             double donchianHigh,
+            double donchianLow,
+            double high,
+            double low,
             double volumeRatio
-    ) {}
+    ) {
+        public double donchianMiddle() {
+            return donchianLow + (donchianHigh - donchianLow) / 2;
+        }
+    }
 
     /**
      * Minimum history for a current and previous signal. EMA starts with an SMA seed;
@@ -56,7 +63,7 @@ public final class TechnicalIndicators {
 
     /**
      * Calculates the final bar and previous-bar values without future data. Bollinger
-     * bands use population standard deviation. Donchian high and the average volume
+     * bands use population standard deviation. Both Donchian bounds and the average volume
      * exclude the final bar. A zero historical volume baseline gives a ratio of zero.
      */
     public static Snapshot calculate(
@@ -78,8 +85,11 @@ public final class TechnicalIndicators {
         Bands currentBands = bands(candlesOldestFirst, last, bandPeriod, bandDeviations);
         Bands previousBands = bands(candlesOldestFirst, last - 1, bandPeriod, bandDeviations);
         double donchianHigh = 0;
+        double donchianLow = Double.POSITIVE_INFINITY;
         for (int i = last - breakoutPeriod; i < last; i++) {
-            donchianHigh = Math.max(donchianHigh, candlesOldestFirst.get(i).high());
+            Candle prior = candlesOldestFirst.get(i);
+            donchianHigh = Math.max(donchianHigh, prior.high());
+            donchianLow = Math.min(donchianLow, prior.low());
         }
         double averageVolume = 0;
         for (int i = last - volumePeriod; i < last; i++) {
@@ -96,10 +106,11 @@ public final class TechnicalIndicators {
                 throw new IllegalArgumentException("Indicator calculation overflowed; check price and volume scale");
             }
         }
-        return new Snapshot(candlesOldestFirst.get(last).close(), candlesOldestFirst.get(last - 1).close(),
+        Candle current = candlesOldestFirst.get(last);
+        return new Snapshot(current.close(), candlesOldestFirst.get(last - 1).close(),
                 fast[last], slow[last], fast[last - 1], rsi[last], rsi[last - 1], atr[last], adx,
                 currentBands.middle(), currentBands.upper(), currentBands.lower(), previousBands.lower(),
-                donchianHigh, volumeRatio);
+                donchianHigh, donchianLow, current.high(), current.low(), volumeRatio);
     }
 
     private static void validateCandles(List<Candle> candles, int required) {

@@ -2,10 +2,11 @@ package com.trade.trading.domain.strategy;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.OptionalDouble;
 
 /** Deterministic long-only setups; stops and targets are evaluated at candle close. */
 public final class IntradayTechnicalPolicy {
-    public enum Mode { TREND_PULLBACK, VOLUME_BREAKOUT, RANGE_REVERSION }
+    public enum Mode { TREND_PULLBACK, VOLUME_BREAKOUT, RANGE_REVERSION, RSI_RECOVERY, FAILED_BREAKDOWN }
     public enum Action { ENTER, EXIT, HOLD }
     public record Settings(Mode mode, double trendMinAdx, double rangeMaxAdx, double entryRsiMin,
                            double entryRsiMax, double minVolumeRatio, double minAtrPercent,
@@ -31,6 +32,21 @@ public final class IntradayTechnicalPolicy {
         m.put("donchianHigh", s.donchianHigh());
         m.put("volumeRatio", s.volumeRatio());
         m.put("estimatedRoundTripCostPercent", roundTripCost);
+        if (c.mode() == Mode.RSI_RECOVERY) {
+            m.put("previousRsi", s.previousRsi());
+            m.put("entryRsiMin", c.entryRsiMin());
+        } else if (c.mode() == Mode.FAILED_BREAKDOWN) {
+            m.put("signalLow", s.low());
+            m.put("signalHigh", s.high());
+            m.put("donchianLow", s.donchianLow());
+            m.put("donchianMiddle", s.donchianMiddle());
+        }
+        // Use the same rolling reference for the entry's available upside and the exit.
+        OptionalDouble reversionTarget = switch (c.mode()) {
+            case RANGE_REVERSION, RSI_RECOVERY -> OptionalDouble.of(s.bollingerMiddle());
+            case FAILED_BREAKDOWN -> OptionalDouble.of(s.donchianMiddle());
+            case TREND_PULLBACK, VOLUME_BREAKOUT -> OptionalDouble.empty();
+        };
         if (hasPosition) {
             if (!(averageCost > 0) || !Double.isFinite(averageCost)) {
                 return result(Action.HOLD, "Managed position cost is unavailable", m);
@@ -38,10 +54,11 @@ public final class IntradayTechnicalPolicy {
             Result protection = priceProtection(s.close(), c, averageCost);
             m.putAll(protection.metadata());
             if (protection.action() == Action.EXIT) return result(Action.EXIT, protection.reason(), m);
-            if (c.mode() == Mode.RANGE_REVERSION && s.close() >= s.bollingerMiddle()) {
-                return result(Action.EXIT, "Price reverted to Bollinger middle", m);
+            if (reversionTarget.isPresent() && s.close() >= reversionTarget.getAsDouble()) {
+                return result(Action.EXIT, c.mode() == Mode.FAILED_BREAKDOWN
+                        ? "Price reclaimed Donchian middle" : "Price reverted to Bollinger middle", m);
             }
-            if (c.mode() != Mode.RANGE_REVERSION && s.close() < s.slowEma()) {
+            if (reversionTarget.isEmpty() && s.close() < s.slowEma()) {
                 return result(Action.EXIT, "Price closed below slow EMA", m);
             }
             return result(Action.HOLD, "Managed position open; no pyramiding", m);
@@ -64,13 +81,18 @@ public final class IntradayTechnicalPolicy {
             case RANGE_REVERSION -> s.adx() <= c.rangeMaxAdx()
                     && s.previousClose() <= s.previousBollingerLower() && s.close() > s.bollingerLower()
                     && s.close() < s.bollingerMiddle() && s.rsi() > s.previousRsi();
+            // Current RSI already passed the inclusive entry range. Require a fresh cross from below.
+            case RSI_RECOVERY -> s.fastEma() < s.slowEma() && s.adx() >= c.trendMinAdx()
+                    && s.previousRsi() < c.entryRsiMin() && s.close() < s.bollingerMiddle();
+            case FAILED_BREAKDOWN -> s.low() < s.donchianLow() && s.close() > s.donchianLow()
+                    && s.close() - s.low() >= s.high() - s.close() && s.close() < s.donchianMiddle();
         };
         if (!signal) return result(Action.HOLD, "Setup confirmation not met: " + c.mode(), m);
-        if (c.mode() != Mode.RANGE_REVERSION && s.close() - s.fastEma() > c.maxEntryExtensionAtr() * s.atr()) {
+        if (reversionTarget.isEmpty() && s.close() - s.fastEma() > c.maxEntryExtensionAtr() * s.atr()) {
             return result(Action.HOLD, "Price too extended from fast EMA", m);
         }
         double reward = c.takeProfitPercent();
-        if (c.mode() == Mode.RANGE_REVERSION) reward = Math.min(reward, s.bollingerMiddle() / s.close() - 1);
+        if (reversionTarget.isPresent()) reward = Math.min(reward, reversionTarget.getAsDouble() / s.close() - 1);
         double netReward = reward - roundTripCost;
         double rewardRisk = netReward / (c.stopLossPercent() + roundTripCost);
         m.put("plannedGrossRewardPercent", reward);

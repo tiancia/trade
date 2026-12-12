@@ -26,13 +26,14 @@ public class TradingAiController {
     }
     @GetMapping("/status")
     public Map<String, Object> status() {
+        var assessment = advisor.assessmentStatus();
         return Map.of("enabled", ai.isEnabled(), "autoApply", ai.isAutoApply(),
                 "autoApplyEligible", ai.isEnabled() && ai.isAutoApply() && trading.isEnabled()
                         && (trading.getExecutionMode() == ExecutionMode.PAPER || trading.getExecutionMode() == ExecutionMode.LIVE)
-                        && trading.isSpotInstrument(),
+                        && trading.isSpotInstrument() && !Boolean.TRUE.equals(assessment.get("manualReviewRequired")),
                 "executionMode", trading.getExecutionMode().name(), "reviewIntervalMs", ai.getReviewIntervalMs(),
                 "minimumConfidence", ai.getMinimumConfidence(), "telegramEnabled", ai.getTelegram().isEnabled(),
-                "daily", advisor.dailyStatus(), "assessment", advisor.assessmentStatus());
+                "daily", advisor.dailyStatus(), "assessment", assessment);
     }
     @GetMapping("/reviews")
     public List<TradingAiReview> reviews(@RequestParam(defaultValue = "20") int limit) {

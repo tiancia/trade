@@ -287,6 +287,36 @@ class TradingAiAdvisorTest {
         assertEquals(ExecutionMode.PAPER, trading.getExecutionMode());
     }
 
+    @Test void researchModesRequireManualSelectionAndEditsEvenWithAutoApply() {
+        var regular = new TradingProperties.StrategyInstanceProperties();
+        regular.setId(STRATEGY);
+        regular.setType(IntradayTechnicalStrategy.TYPE);
+        regular.setBar("15m");
+        var candidate = new TradingProperties.StrategyInstanceProperties();
+        candidate.setId("research");
+        candidate.setType(IntradayTechnicalStrategy.TYPE);
+        candidate.setBar("15m");
+        candidate.setParams(Map.of("mode", "FAILED_BREAKDOWN"));
+        trading.setStrategies(List.of(regular, candidate));
+        when(client.generateJson(anyString())).thenReturn(
+                proposal("TUNE", STRATEGY, "{\"mode\":\"RSI_RECOVERY\"}", "0.99", ""),
+                proposal("SWITCH", "research", "{}", "0.99", ""),
+                proposal("TUNE", "research", "{\"entry-rsi-min\":25}", "0.99", ""),
+                proposal("SWITCH", STRATEGY, "{}", "0.99", ""));
+        advisor.review();
+        trading.setExecutionMode(ExecutionMode.LIVE);
+        advisor.review();
+        when(selection.current()).thenReturn(new ActiveStrategySelection("research", 2, NOW));
+        assertEquals(true, advisor.assessmentStatus().get("manualReviewRequired"));
+        advisor.review();
+        advisor.review();
+        verify(reviews, times(4)).complete(anyString(), eq("RECOMMENDED"), anyString(), any());
+        verify(selection, never()).activate(anyString(), anyLong());
+        assertEquals(1, registry.configuration(STRATEGY).version());
+        assertEquals(1, registry.configuration("research").version());
+        verifyNoInteractions(engine);
+    }
+
     @Test void executionModeAndOtherExecutionSettingsCannotBeEditedByModel() {
         for (String params : List.of("{\"execution-mode\":\"LIVE\"}", "{\"mode\":\"LIVE\"}",
                 "{\"live-trading-enabled\":true}", "{\"estimated-slippage-rate\":0}",

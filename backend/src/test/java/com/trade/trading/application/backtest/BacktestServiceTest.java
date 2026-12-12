@@ -24,6 +24,10 @@ import com.trade.trading.port.TradingEventPublisher;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.boot.env.YamlPropertySourceLoader;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.mock.env.MockEnvironment;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -186,6 +190,53 @@ class BacktestServiceTest {
         assertTrue(sell.fee().signum() > 0);
         assertTrue(run.getTotalFees().signum() > 0);
         assertEquals(0, BigDecimal.ZERO.compareTo(run.getFinalBaseAmount()));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"intraday-rsi-recovery-15m", "intraday-failed-breakdown-15m"})
+    void shippedReversionCandidatesUseConfirmedHistoryAndFillOnlyAtTheNextOpen(String id) throws Exception {
+        var env = new MockEnvironment();
+        for (var source : new YamlPropertySourceLoader().load("application", new ClassPathResource("application.yml"))) {
+            env.getPropertySources().addLast(source);
+        }
+        var properties = Binder.get(env).bind("trade.trading", TradingProperties.class).get();
+        var registry = new TradingStrategyRegistry(List.of(new ThresholdEventStrategy(), new IntradayTechnicalStrategy()), properties);
+        assertEquals("threshold-event-default", registry.configuredStrategies().getFirst().id());
+        assertEquals(97, ((IntradayTechnicalStrategyConfig) registry.configuredStrategy(id).config()).warmupCandles());
+
+        var request = request().setStrategyId(id).setBar("15m").setFeeRate(new BigDecimal("0.001"))
+                .setSlippageRate(new BigDecimal("0.0002")).setForceCloseAtEnd(false);
+        Instant from = request.getFrom();
+        var candles = new ArrayList<CandleResp>();
+        // Flat at 112, then a 16-bar decline to 96. The recovery bar sweeps the previous low.
+        BigDecimal last = BigDecimal.valueOf(112);
+        var tick = new BigDecimal("0.01");
+        for (int i = 0; i < 96; i++) {
+            var close = i < 80 ? last : last.subtract(BigDecimal.ONE);
+            candles.add(intradayCandle(from.plusSeconds(900L * i), last, close, last.add(tick), close.subtract(tick)));
+            last = close;
+        }
+        var signal = intradayCandle(from.plusSeconds(900L * 96), last, BigDecimal.valueOf(100),
+                new BigDecimal("100.01"), new BigDecimal("95.95"));
+        signal.setVol("200");
+        candles.add(signal);
+        for (double price : new double[]{104.5, 111, 110}) {
+            var open = candles.getLast() == signal ? new BigDecimal("100.2") : new BigDecimal(candles.getLast().getClose());
+            var close = BigDecimal.valueOf(price);
+            candles.add(intradayCandle(from.plusSeconds(900L * candles.size()), open, close,
+                    open.max(close).add(tick), open.min(close).subtract(tick)));
+        }
+        request.setTo(from.plusSeconds(900L * candles.size()));
+        var service = new BacktestService((inst, bar, start, end, max) -> candles, registry, properties, Runnable::run);
+        var run = service.start(request);
+        assertEquals(BacktestStatus.SUCCEEDED, run.getStatus(), run.getError());
+        assertEquals(2, run.getTradeCount());
+        assertEquals(from.plusSeconds(900L * 97), run.getTrades().getFirst().timestamp());
+        assertEquals(0, new BigDecimal("100.22004").compareTo(run.getTrades().getFirst().price()));
+        int exitBar = id.equals("intraday-failed-breakdown-15m") ? 98 : 99;
+        assertEquals(from.plusSeconds(900L * exitBar), run.getTrades().getLast().timestamp());
+        assertEquals(FillPriceSource.OPEN, run.getTrades().getLast().fillPriceSource());
+        assertTrue(run.getRealizedPnl().signum() > 0);
     }
 
     @Test
