@@ -89,7 +89,8 @@ function dockerMock() {
     fs.mkdirSync(path.join(destination, 'blobs', 'sha256'), { recursive: true });
     fs.writeFileSync(path.join(destination, 'index.json'), JSON.stringify({ schemaVersion: 2, manifests: [] }));
     fs.writeFileSync(path.join(destination, 'oci-layout'), JSON.stringify({ imageLayoutVersion: '1.0.0' }));
-    // Real Buildx leaves an index lock alongside the OCI layout.
+    // BuildKit creates cache.lock during local cache export; retain index-lock compatibility.
+    fs.writeFileSync(path.join(destination, 'cache.lock'), '');
     fs.writeFileSync(path.join(destination, 'index.json.lock'), '');
     const payload = `${service}:${state.marker || 'first'}`;
     const digest = createHash('sha256').update(payload).digest('hex');
@@ -159,7 +160,9 @@ test('first cached build exports fresh isolated caches for each selected service
     assert.ok(call.includes('--load'));
     assert.match(call[call.indexOf('--cache-to') + 1], new RegExp('/\\.trade-cache-' + service + '-next\\.[^,]+,mode=max$'));
     assert.ok(fs.existsSync(current.local('cache/' + service + '/index.json')));
-    assert.ok(fs.statSync(current.local('cache/' + service + '/index.json.lock')).isFile());
+    for (const lock of ['cache.lock', 'index.json.lock']) {
+      assert.ok(fs.statSync(current.local('cache/' + service + '/' + lock)).isFile());
+    }
     assert.equal(fs.readFileSync(current.local('cache/.exported-' + service), 'utf8').trim(), 'cache-test');
     assert.equal(fs.readFileSync(current.local('cache/' + service + '/blobs/sha256/' + blob(service, 'first')), 'utf8'), service + ':first');
   }
@@ -228,17 +231,29 @@ test('unsafe roots, dot traversal and non-OCI service directories are rejected b
   assert.match(result.stderr, /non-OCI files: important\.txt/);
 });
 
-test('a directory named like the Buildx index lock is rejected before Docker runs', () => {
+test('directories named like BuildKit locks are rejected before Docker runs', () => {
+  for (const name of ['cache.lock', 'index.json.lock']) {
+    const current = fixture();
+    assert.equal(run(current).status, 0);
+    const lock = current.local('cache/cockpit/' + name);
+    fs.unlinkSync(lock);
+    fs.mkdirSync(lock);
+    const result = run(current);
+    assert.notEqual(result.status, 0, result.diagnostic);
+    assert.deepEqual(result.calls, []);
+    assert.ok(result.stderr.includes(name + ' must be a regular file'));
+    assert.ok(fs.statSync(lock).isDirectory());
+  }
+});
+
+test('unknown lock filenames are rejected even in an otherwise valid OCI cache', () => {
   const current = fixture();
   assert.equal(run(current).status, 0);
-  const lock = current.local('cache/cockpit/index.json.lock');
-  fs.unlinkSync(lock);
-  fs.mkdirSync(lock);
+  write(current.local('cache/cockpit/unknown.lock'), '');
   const result = run(current);
   assert.notEqual(result.status, 0, result.diagnostic);
   assert.deepEqual(result.calls, []);
-  assert.match(result.stderr, /index\.json\.lock must be a regular file/);
-  assert.ok(fs.statSync(lock).isDirectory());
+  assert.match(result.stderr, /non-OCI files: unknown\.lock/);
 });
 
 test('symlink cache roots and symlink entries inside OCI caches are rejected', (context) => {

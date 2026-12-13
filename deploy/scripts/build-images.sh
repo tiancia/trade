@@ -104,9 +104,9 @@ validate_service_cache() {
     populated=true
     case "${entry##*/}" in
       blobs|ingest|index.json|oci-layout) ;;
-      # Buildx locks the OCI index while reading or updating the cache.
-      index.json.lock)
-        [[ -f $entry ]] || { cache_error 'index.json.lock must be a regular file'; return 1; } ;;
+      # BuildKit uses lock files alongside the OCI layout.
+      cache.lock|index.json.lock)
+        [[ -f $entry ]] || { cache_error "${entry##*/} must be a regular file"; return 1; } ;;
       *) cache_error "service directory contains non-OCI files: $(printf '%q' "${entry##*/}")"; return 1 ;;
     esac
   done
