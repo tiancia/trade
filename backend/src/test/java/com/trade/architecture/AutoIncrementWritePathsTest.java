@@ -114,7 +114,7 @@ class AutoIncrementWritePathsTest {
                 guard("okx_order_fill_ledger", "trading.MyBatisTradingFinancialStateStore",
                         "applyCumulativeSpotFill", orderId, "fill-test", "BTC-USDT", "buy",
                         BigDecimal.ONE, BigDecimal.ONE, BigDecimal.TEN, BigDecimal.TEN,
-                        BigDecimal.ZERO, "USDT", "filled", NOW),
+                        BigDecimal.ZERO, "USDT", "filled", NOW, NOW),
                 guard("okx_fund_safety_state", "trading.MyBatisFundSafetyRepository", "getOrCreate", "id-test"),
                 guard("okx_orders", "trading.MyBatisTradingOrderRepository", "createOrGet", submission("id-test")),
                 guard("okx_paper_account_heads", "trading.MyBatisPaperAccountStore", "lock", "BTC-USDT"),
