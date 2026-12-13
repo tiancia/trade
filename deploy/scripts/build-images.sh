@@ -102,7 +102,13 @@ validate_service_cache() {
   for entry in "$directory"/* "$directory"/.[!.]* "$directory"/..?*; do
     [[ -e $entry || -L $entry ]] || continue
     populated=true
-    case "${entry##*/}" in blobs|ingest|index.json|oci-layout) ;; *) cache_error 'service directory contains non-OCI files'; return 1 ;; esac
+    case "${entry##*/}" in
+      blobs|ingest|index.json|oci-layout) ;;
+      # Buildx locks the OCI index while reading or updating the cache.
+      index.json.lock)
+        [[ -f $entry ]] || { cache_error 'index.json.lock must be a regular file'; return 1; } ;;
+      *) cache_error "service directory contains non-OCI files: $(printf '%q' "${entry##*/}")"; return 1 ;;
+    esac
   done
   [[ $populated == true ]] || return 0
   [[ -f $directory/index.json && -d $directory/blobs ]] \
