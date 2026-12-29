@@ -68,7 +68,7 @@ function mockTool() {
     'CI_RUN_ID', 'CI_BUILDER_MODE', 'OUTPUT_DIR', 'BUILD_CACHE_DIR', 'DEPLOY_SSH_KEY_FILE', 'DEPLOY_KNOWN_HOSTS_FILE']
     .map((key) => [key, process.env[key] || '']));
   const needsSsh = environment.DEPLOY_REQUESTED === 'true'
-    || environment.BUILD_REQUESTED === 'true' && environment.SERVICE !== 'all';
+    || environment.BUILD_REQUESTED === 'true' && !['all', 'all-no-egress'].includes(environment.SERVICE);
   const credentials = { usernameMatches: process.env.TCR_USERNAME === state.username,
     passwordMatches: process.env.TCR_PASSWORD === state.password,
     rawKeyRemoved: process.env.DEPLOY_SSH_PRIVATE_KEY === undefined,
@@ -169,6 +169,17 @@ test('default CNB run builds all services with a numeric manual ID and produces 
   assert.equal(result.calls.filter((entry) => entry.tool === 'chmod').length, 0);
   assertManifest(result);
   assertNoSecrets(result);
+});
+
+test('full builds without egress need SSH only when deploying', () => {
+  const environment = { SERVICE: 'all-no-egress' };
+  const build = run({ environment });
+  assert.equal(build.status, 0, build.diagnostic);
+  assert.equal(managedCall(build).environment.SERVICE, environment.SERVICE);
+  assertManifest(build);
+  const deploy = run({ environment: { ...environment, DEPLOY_REQUESTED: 'true' } });
+  assert.notEqual(deploy.status, 0);
+  assert.match(deploy.stderr, /requires SSH/);
 });
 
 test('CNB forces platform builder mode even when the caller requests an isolated nested container', () => {

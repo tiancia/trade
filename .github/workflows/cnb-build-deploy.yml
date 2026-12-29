@@ -5,11 +5,12 @@ on:
   workflow_dispatch:
     inputs:
       service:
-        description: Services to build or deploy in CNB
+        description: Services to build or deploy (all-no-egress builds all images and leaves the proxy stopped)
         type: choice
         required: true
-        default: all
+        default: all-no-egress
         options:
+          - all-no-egress
           - all
           - backend
           - cockpit

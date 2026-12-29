@@ -1,0 +1,5 @@
+# Only remove the SSH tunnel dependency. Preserve MySQL/Redis readiness and proxy routing.
+services:
+  backend:
+    depends_on:
+      egress: !reset null

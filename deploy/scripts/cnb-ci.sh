@@ -43,13 +43,13 @@ export CI_RUN_ID=${CI_RUN_ID:-$(date +%s)}
 export BUILD_CACHE_DIR=${BUILD_CACHE_DIR:-/root/.cache/trade-build-cache}
 # The hosted service owns BuildKit; nested docker-container builders cannot run.
 export CI_BUILDER_MODE=platform
-case "$SERVICE" in all|backend|cockpit|x-console|control-console|frontends|egress) ;; *) fail 'Unsupported SERVICE selection' ;; esac
+case "$SERVICE" in all|all-no-egress|backend|cockpit|x-console|control-console|frontends|egress) ;; *) fail 'Unsupported SERVICE selection' ;; esac
 case "$BUILD_REQUESTED" in true|false) ;; *) fail 'BUILD_REQUESTED must be true or false' ;; esac
 case "$DEPLOY_REQUESTED" in true|false) ;; *) fail 'DEPLOY_REQUESTED must be true or false' ;; esac
 [[ $BUILD_REQUESTED == true || $DEPLOY_REQUESTED == true ]] || fail 'Select building, deployment, or both'
 [[ $CI_RUN_ID =~ ^[1-9][0-9]{0,19}$ ]] || fail 'CI_RUN_ID must be a positive run number of at most 20 digits'
 
-if [[ $DEPLOY_REQUESTED == true || ( $BUILD_REQUESTED == true && $SERVICE != all ) ]]; then
+if [[ $DEPLOY_REQUESTED == true || ( $BUILD_REQUESTED == true && $SERVICE != all && $SERVICE != all-no-egress ) ]]; then
   [[ -n ${DEPLOY_SSH_PRIVATE_KEY:-} && -n ${DEPLOY_KNOWN_HOSTS:-} ]] \
     || fail 'The selected operation requires SSH private-key and verified known-hosts configuration'
   credential_parent=$(cd -- "${TMPDIR:-/tmp}" && pwd -P)

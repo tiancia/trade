@@ -168,6 +168,10 @@ function run(options = {}) {
   const incoming = options.incoming !== false;
   const script = incoming ? 'incoming/new-release.sh' : server + '/deploy/scripts/release.sh';
   put(local(script), source);
+  if (options.noEgress && !options.missingOverride) {
+    fs.copyFileSync(path.resolve(__dirname, '../scripts/compose.no-egress.yaml'),
+      path.join(path.dirname(local(script)), 'compose.no-egress.yaml'));
+  }
   let rootArgument = unix(server);
   if (options.invalidRoot === 'filesystem') rootArgument = '/';
   if (options.invalidRoot === 'missing') rootArgument = unix('missing');
@@ -184,6 +188,7 @@ function run(options = {}) {
   const rootOptions = incoming ? ['--root', rootArgument] : [];
   const flags = options.rootLast ? [...explicit, ...rootOptions] : [...rootOptions, ...explicit];
   if (options.noPull) flags.push('--no-pull');
+  if (options.noEgress) flags.push('--no-egress');
   if (options.access) flags.push('--access', options.access);
   const args = [options.action || 'deploy', ...(options.full ? [] : [options.service || 'backend']), ...flags];
   const result = cp.spawnSync(bash, ['-c',
@@ -304,6 +309,33 @@ test('full deployment pulls everything first and times dependency startup before
   const dependencyArgs = result.calls.find((call) => call.command === 'dependencies').args;
   assert.ok(dependencyArgs.includes('--no-recreate'));
   assert.deepEqual(dependencyArgs.slice(-2), ['mysql', 'redis']);
+});
+
+test('full no-egress release stops a previous proxy but never pulls, starts or waits for it', () => {
+  const result = run({ full: true, noEgress: true });
+  assert.equal(result.status, 0, result.diagnostic);
+  assertSuccessfulStages(result, ['validation', 'image_pull', 'dependencies_start', ...selectedStages.slice(2)]);
+  const apps = ['backend', 'cockpit', 'x-console', 'control-console', 'gateway'];
+  const call = (command) => result.calls.find((item) => item.command === command);
+  for (const item of result.calls.filter((item) => item.composeFiles)) {
+    assert.equal(item.composeFiles.at(-1), result.unix('incoming/compose.no-egress.yaml'));
+  }
+  assert.deepEqual(call('pull').args, [...apps, 'mysql', 'redis']);
+  assert.deepEqual(call('dependencies').args.slice(-2), ['mysql', 'redis']);
+  assert.deepEqual(call('stop').args, [...apps, 'egress']);
+  assert.ok(call('health').args.includes('--no-deps'));
+  assert.ok(!call('health').args.includes('egress'));
+  assert.deepEqual(call('health').args.slice(-apps.length), apps);
+  assert.equal(fs.readFileSync(result.local('server/deploy/releases/current.env'), 'utf8'), manifest('desired'));
+});
+
+test('no-egress rejects partial releases and missing overrides before any container changes', () => {
+  for (const options of [{ service: 'egress' }, { full: true, missingOverride: true }]) {
+    const result = run({ noEgress: true, ...options });
+    assert.notEqual(result.status, 0, result.diagnostic);
+    assert.match(result.stderr, /no-egress/);
+    assert.ok(!result.calls.some((call) => call.tool === 'docker'));
+  }
 });
 
 test('a full release upgrades a legacy manifest and preserves its previous image references', () => {

@@ -244,13 +244,17 @@ TCR 和 SSH 凭据只在 CNB 注入，不放进 GitHub 请求、构建上下文�
 
 | 参数 | 可选值与用途 |
 | --- | --- |
-| `service` | `backend`、`cockpit`、`x-console`、`control-console`、`egress`：单服务；`frontends`：三个前端；`all`：五个镜像及全量发布 |
+| `service` | `all-no-egress`（GitHub 默认）全量构建并在部署时停用代理，`all` 全量发布并启动代理。`frontends` 选择三个前端。单服务可选 `backend`、`cockpit`、`x-console`、`control-console`、`egress` |
 | `mode=build` | 默认模式，只构建并推送镜像 |
 | `mode=build_deploy` | 构建、推送并部署选定服务 |
 | `mode=deploy` | 复用已发布镜像，必须在 `existing_release_manifest` 粘贴完整 `release.env` 文本 |
 | `mode=rollback` | 按服务器 `deploy/releases/previous.env` 回滚选定服务，不填写历史清单 |
 
-单服务或 `frontends` 构建会通过 SSH 下载服务器的 `deploy/releases/current.env`，只替换选定镜像，因此即使仅构建也需要部署 SSH 凭据和成功基线。没有基线时先选 `all`。只改后端选 `backend`，只改驾驶舱选 `cockpit`；`all` 部署包含网关与基础设施前置检查。
+**VPS 暂不可用时**，选择 `service=all-no-egress` 和 `mode=build_deploy`，历史清单留空。CNB 构建并推送五个镜像，随发布脚本上传 [Compose 覆盖配置](scripts/compose.no-egress.yaml)。服务器保留现有代理配置和密钥，停止旧的 `egress`，不拉取、不启动也不等待它。后端仍等待 MySQL 和 Redis 就绪，照常执行数据库备份、迁移、健康检查和版本校验。原先通过代理访问的 OKX、Telegram 和 X 功能在停用期间不可用，发布脚本不会将这些请求改为直连。
+
+此选项按次生效。复用清单部署或回滚时仍需选 `all-no-egress`，手工执行全量 `release.sh` 时加 `--no-egress`。直接在 CNB 触发时显式传入 `SERVICE=all-no-egress`。VPS 恢复后，使用 `service=all` 和 `mode=build_deploy` 恢复包含代理的全量发布。
+
+单服务或 `frontends` 构建会通过 SSH 下载服务器的 `deploy/releases/current.env`，只替换选定镜像，因此即使仅构建也需要部署 SSH 凭据和成功基线。没有基线时选 `all` 或 `all-no-egress`。只改后端选 `backend`，只改驾驶舱选 `cockpit`。两种全量部署均包含网关与基础设施前置检查。
 
 从四镜像清单升级时，先准备 `control-console` 仓库并同步当前 Compose、Nginx 配置，公共模式还需补齐域名和证书，再执行 `service=all` 构建和部署。回滚需使用含五个服务且兼容数据库版本的完整清单。
 

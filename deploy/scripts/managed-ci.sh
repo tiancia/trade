@@ -34,7 +34,8 @@ usage() {
 Usage: bash deploy/scripts/managed-ci.sh
 
 Environment:
-  SERVICE                backend (default), cockpit, x-console, control-console, frontends, egress, all
+  SERVICE                backend (default), cockpit, x-console, control-console, frontends, egress, all,
+                         all-no-egress (build all images, stop and omit egress at deployment)
   CI_ACTION              release (default) or rollback; rollback uses server previous.env
   BUILD_REQUESTED        true (default) or false
   DEPLOY_REQUESTED       false (default) or true
@@ -100,7 +101,7 @@ case "$CI_BUILDER_MODE" in isolated|platform) ;; *) fail 'CI_BUILDER_MODE must b
 case "$SERVICE" in
   backend|cockpit|x-console|control-console|egress) targets=("$SERVICE") ;;
   frontends) targets=(cockpit x-console control-console) ;;
-  all) targets=("${names[@]}") ;;
+  all|all-no-egress) targets=("${names[@]}") ;;
   *) fail 'Unsupported SERVICE selection' ;;
 esac
 case "$ACCESS_MODE" in private|public) ;; *) fail 'ACCESS_MODE must be private or public' ;; esac
@@ -178,7 +179,7 @@ if [[ $BUILD_REQUESTED == false && $CI_ACTION == release ]]; then
 fi
 
 need_ssh=false
-if [[ $DEPLOY_REQUESTED == true || ( $BUILD_REQUESTED == true && $SERVICE != all ) ]]; then
+if [[ $DEPLOY_REQUESTED == true || ( $BUILD_REQUESTED == true && ${#targets[@]} -lt ${#names[@]} ) ]]; then
   need_ssh=true
 fi
 if [[ $need_ssh == true ]]; then
@@ -233,7 +234,7 @@ if [[ $BUILD_REQUESTED == true ]]; then
   fi
   build_args=(--registry "$IMAGE_REGISTRY" --tag "$image_tag" --platform linux/amd64
     --output "$work_dir/release.env" --cache-dir "$BUILD_CACHE_DIR" --push)
-  if [[ $SERVICE != all ]]; then
+  if ((${#targets[@]} < ${#names[@]})); then
     scp -F "$ssh_config" "trade-deploy:$DEPLOY_ROOT/deploy/releases/current.env" "$work_dir/base-release.env"
     read_manifest "$work_dir/base-release.env" baseline false
     build_args+=(--base "$work_dir/base-release.env")
@@ -285,6 +286,9 @@ if [[ $DEPLOY_REQUESTED == true ]]; then
   remote_dir="$DEPLOY_ROOT/deploy/incoming/$remote_version-cn-$CI_RUN_ID-$nonce"
   ssh -F "$ssh_config" trade-deploy "set -eu; umask 077; mkdir -p '$DEPLOY_ROOT/deploy/incoming'; mkdir '$remote_dir'"
   upload_files=("$SCRIPT_ROOT/deploy/scripts/release.sh" "$SCRIPT_ROOT/deploy/scripts/cleanup-images.sh")
+  if [[ $SERVICE == all-no-egress ]]; then
+    upload_files+=("$SCRIPT_ROOT/deploy/scripts/compose.no-egress.yaml")
+  fi
   [[ $CI_ACTION == rollback ]] || upload_files+=("$work_dir/release.env")
   scp -F "$ssh_config" "${upload_files[@]}" "trade-deploy:$remote_dir/"
   remote_script=$(cat <<'REMOTE'
@@ -302,6 +306,7 @@ case "$service" in
   backend|cockpit|x-console|control-console|egress) targets=("$service") ;;
   frontends) targets=(cockpit x-console control-console) ;;
   all) targets=() ;;
+  all-no-egress) targets=(--no-egress) ;;
   *) exit 1 ;;
 esac
 cd "$root"
@@ -322,7 +327,7 @@ export DOCKER_CONFIG="$docker_config"
 IFS= read -r registry_user
 [[ -n $registry_user ]] || { printf 'Missing registry username on stdin.\n' >&2; exit 1; }
 docker login "$registry_host" --username "$registry_user" --password-stdin
-bash "$release_script" validate --root "$root" --release "$manifest" --access "$access"
+bash "$release_script" validate "${targets[@]}" --root "$root" --release "$manifest" --access "$access"
 DEPLOY_WAIT_TIMEOUT="$wait_timeout" bash "$release_script" deploy "${targets[@]}" \
   --root "$root" --release "$manifest" --access "$access"
 printf 'DEPLOYMENT_OK\n'

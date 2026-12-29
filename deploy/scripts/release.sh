@@ -8,6 +8,7 @@ RELEASE_FILE=''
 RECORD_DIR=''
 ACTION=''
 NO_PULL=false
+NO_EGRESS=false
 TARGETS=()
 IMAGE_KEYS=(BACKEND_IMAGE COCKPIT_IMAGE X_CONSOLE_IMAGE CONTROL_CONSOLE_IMAGE EGRESS_IMAGE)
 WAIT_TIMEOUT=${DEPLOY_WAIT_TIMEOUT:-180}
@@ -38,6 +39,7 @@ Options:
   --release FILE  Non-secret image manifest; deploy/validate: deploy/release.env
   --access MODE   private (default), or public with compose.public.yaml
   --no-pull       Require all needed images already loaded locally; never pull
+  --no-egress     Full release only: stop the proxy and leave it stopped
   --help          Show this help
 
 Services: backend cockpit x-console control-console egress gateway.
@@ -104,6 +106,7 @@ while (($#)); do
     --release) require_value "$@"; RELEASE_FILE=$2; shift 2 ;;
     --access) require_value "$@"; ACCESS_MODE=$2; shift 2 ;;
     --no-pull) NO_PULL=true; shift ;;
+    --no-egress) NO_EGRESS=true; shift ;;
     --help|-h) usage; exit 0 ;;
     validate|deploy|rollback)
       [[ -z $ACTION ]] || fail 'Specify exactly one command'
@@ -131,6 +134,11 @@ FULL_DEPLOY=false
 if ((${#TARGETS[@]} == 0)); then
   FULL_DEPLOY=true
   TARGETS=(egress backend cockpit x-console control-console gateway)
+  if [[ $NO_EGRESS == true ]]; then
+    TARGETS=(backend cockpit x-console control-console gateway)
+  fi
+elif [[ $NO_EGRESS == true ]]; then
+  fail '--no-egress requires a full release without individual services'
 fi
 if [[ -z $RELEASE_FILE ]]; then
   if [[ $ACTION == rollback ]]; then
@@ -223,6 +231,12 @@ write_manifest "$manifest_tmp" activated
 compose=(docker compose --project-directory "$ROOT_DIR" --env-file "$CONFIG_FILE" --env-file "$manifest_tmp" -f "$ROOT_DIR/compose.prod.yaml")
 if [[ $ACCESS_MODE == public ]]; then
   compose+=(-f "$ROOT_DIR/compose.public.yaml")
+fi
+if [[ $NO_EGRESS == true ]]; then
+  # Managed CI stages this override alongside the incoming release script.
+  override="$(dirname -- "${BASH_SOURCE[0]}")/compose.no-egress.yaml"
+  [[ -f $override ]] || fail 'Missing compose.no-egress.yaml beside release.sh'
+  compose+=(-f "$override")
 fi
 image_environment=()
 for key in "${IMAGE_KEYS[@]}"; do
@@ -324,7 +338,12 @@ record_tmp=''
 mutation_started=true
 phase_start container_stop
 [[ $backend_update == false ]] || backend_stopped=true
-compose_run stop "${TARGETS[@]}"
+stop_targets=("${TARGETS[@]}")
+if [[ $NO_EGRESS == true ]]; then
+  # Stop a previously deployed tunnel, including one in a restart loop.
+  stop_targets+=(egress)
+fi
+compose_run stop "${stop_targets[@]}"
 phase_complete
 if [[ $backend_update == true ]]; then
   phase_start database_backup

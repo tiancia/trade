@@ -207,7 +207,7 @@ function run(options = {}) {
   const unix = (relative) => unixRoot + '/' + name + '/' + relative;
   put(local('repo/deploy/scripts/managed-ci.sh'), ciSource);
   put(local('repo/deploy/scripts/build-images.sh'), '#!/usr/bin/env bash\nMSYS2_ARG_CONV_EXCL="*" MSYS2_ENV_CONV_EXCL="TEST_UNIX_ROOT" exec "$TEST_NODE" -- "$TEST_MOCK" build_images "$@"\n');
-  for (const helper of ['release.sh', 'cleanup-images.sh']) {
+  for (const helper of ['release.sh', 'cleanup-images.sh', 'compose.no-egress.yaml']) {
     put(local('repo/deploy/scripts/' + helper), '#!/usr/bin/env bash\nprintf "fixture helper must execute only on the mocked remote\\n" >&2\nexit 92\n');
   }
   put(local('ssh/key'), privateKey + '\n');
@@ -397,6 +397,24 @@ test('deployment stages this checkout helpers and invokes the incoming release w
   assert.match(deploy.remoteScript, /release_script=.*manifest/);
   assert.match(deploy.remoteScript, /"\$release_script" validate/);
   assert.match(deploy.remoteScript, /"\$release_script" deploy/);
+});
+
+test('all-no-egress builds five images without a baseline and stages the override for remote release', () => {
+  const result = run({ service: 'all-no-egress', deploy: true });
+  assert.equal(result.status, 0, result.diagnostic);
+  const build = result.calls.find((call) => call.tool === 'build_images');
+  assert.deepEqual(build.targets, Object.values(services));
+  assert.equal(build.options.base, undefined);
+  assert.ok(!result.calls.some((call) => call.transfer === 'baseline'));
+  assert.equal(result.artifact.EGRESS_IMAGE, registry + '/egress:' + result.artifact.RELEASE_VERSION);
+  const upload = result.calls.find((call) => call.transfer === 'upload');
+  assert.ok(upload.args.some((arg) => arg.endsWith('/deploy/scripts/compose.no-egress.yaml')));
+  const deploy = result.calls.find((call) => call.remoteScript);
+  assert.equal(deploy.remoteArgs[3], 'all-no-egress');
+  assert.ok(deploy.remoteScript.includes('all-no-egress) targets=(--no-egress)'));
+  for (const action of ['validate', 'deploy', 'rollback']) {
+    assert.ok(deploy.remoteScript.includes('"$release_script" ' + action + ' "${targets[@]}"'));
+  }
 });
 
 test('deployment failure retains the newly built manifest for a deploy-only retry', () => {
