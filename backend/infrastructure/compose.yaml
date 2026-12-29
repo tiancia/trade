@@ -17,7 +17,7 @@ services:
     ports:
       - "${MYSQL_BIND_ADDRESS:-127.0.0.1}:${MYSQL_PORT:-3306}:3306"
     volumes:
-      - "A:/DockerData/trade-infrastructure/mysql:/var/lib/mysql"
+      - "${DOCKER_DATA_DIR:?Set DOCKER_DATA_DIR in .env}/mysql:/var/lib/mysql"
     networks:
       - trade-network
     healthcheck:
@@ -43,7 +43,7 @@ services:
     ports:
       - "${REDIS_BIND_ADDRESS:-127.0.0.1}:${REDIS_PORT:-6379}:6379"
     volumes:
-      - "A:/DockerData/trade-infrastructure/redis:/data"
+      - "${DOCKER_DATA_DIR:?Set DOCKER_DATA_DIR in .env}/redis:/data"
     networks:
       - trade-network
     healthcheck:
@@ -68,7 +68,7 @@ services:
     volumes:
       - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./observability/prometheus/rules:/etc/prometheus/rules:ro
-      - "A:/DockerData/trade-infrastructure/prometheus:/prometheus"
+      - "${DOCKER_DATA_DIR:?Set DOCKER_DATA_DIR in .env}/prometheus:/prometheus"
     networks:
       - trade-network
     logging: *default-logging
@@ -91,7 +91,7 @@ services:
       - ./observability/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
       - ./observability/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
       - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
-      - "A:/DockerData/trade-infrastructure/grafana:/var/lib/grafana"
+      - "${DOCKER_DATA_DIR:?Set DOCKER_DATA_DIR in .env}/grafana:/var/lib/grafana"
     networks:
       - trade-network
     logging: *default-logging

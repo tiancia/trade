@@ -48,7 +48,7 @@ flowchart LR
 
 建议从 2 核 4 GB 起步，先不开监控 profile。配置内存上限合计约 2.7 GB，仍需给操作系统、Docker 和页缓存留空间；这是初始配置，不是容量测试结果。Maven / npm 和镜像构建由 CNB 执行，避免占用运行服务器资源。
 
-下面除构建步骤外，都在国内 Ubuntu 的仓库根目录执行，示例目录 `/opt/trade`。不要在服务器复用开发环境根 `.env` 或 Windows 的 `A:/DockerData/...`。原 `compose.yaml` 保持本地用途，生产入口是 `compose.prod.yaml`。
+下面除构建步骤外，都在国内 Ubuntu 的仓库根目录执行，示例目录 `/opt/trade`。不要在服务器复用开发环境根 `.env` 或 Windows 的 `DOCKER_DATA_DIR`。原 `compose.yaml` 保持本地用途，生产入口是 `compose.prod.yaml`。
 
 ## 1. 创建服务器配置
 

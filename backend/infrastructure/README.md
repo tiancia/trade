@@ -15,7 +15,9 @@ docker compose up -d mysql redis
 
 ## 服务与数据
 
-Compose 将四个服务的数据绑定到 Windows 宿主机的 `A:\DockerData\trade-infrastructure\` 下。停止或重建容器后，各服务继续使用对应子目录的数据。
+在仓库根目录的 `.env` 中设置 `DOCKER_DATA_DIR=A:/development/Docker/data`。四个服务各自使用该目录下的一个子目录。已有 `.env` 缺少此项时，请填入当前数据所在的根目录。
+
+更换目录前先运行 `docker compose down`，将需要保留的数据子目录完整复制到新位置，再修改 `DOCKER_DATA_DIR` 并启动所需服务。Compose 不会自动迁移数据。确认数据正常后再清理旧目录。
 
 | 服务 | 默认本机端口 | 数据子目录 | 用途 |
 | --- | --- | --- | --- |
