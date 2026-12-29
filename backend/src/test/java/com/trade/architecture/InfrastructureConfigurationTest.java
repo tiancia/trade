@@ -51,6 +51,12 @@ class InfrastructureConfigurationTest {
         @SuppressWarnings("unchecked")
         Map<String, Object> services = (Map<String, Object>) compose.get("services");
         assertEquals(Set.of("mysql", "redis", "prometheus", "grafana"), services.keySet());
+
+        JsonNode mysql = new ObjectMapper().valueToTree(services.get("mysql"));
+        JsonNode environment = mysql.path("environment");
+        assertTrue(environment.has("MYSQL_ROOT_PASSWORD"));
+        assertFalse(environment.has("MYSQL_USER"));
+        assertFalse(environment.has("MYSQL_PASSWORD"));
     }
 
     @Test

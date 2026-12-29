@@ -30,13 +30,17 @@ docker compose up -d mysql redis
 
 ## 后端连接配置
 
-MySQL 首次使用空数据目录时，按根目录 `.env` 中的 `MYSQL_DATABASE`、`MYSQL_USER` 和 `MYSQL_PASSWORD` 创建业务库与账号。已有数据目录沿用数据库中的账号。后端启动进程需要单独设置对应连接变量。[Compose 配置模板](../../.env.example) · [后端启动说明](../README.md#快速启动)
+本地开发直接使用 MySQL 的 `root`，端口默认只绑定 `127.0.0.1`。首次启动空数据目录时，MySQL 按仓库根目录 `.env` 中的 `MYSQL_DATABASE` 创建业务库，并用 `MYSQL_ROOT_PASSWORD` 设置 root 密码。生产部署继续使用独立业务账号。
+
+后端默认用户名为 `root`。如果 IDE 或启动环境仍指定了 `trade`，请删除该用户名覆盖或改成 `root`。后端不会自动加载 Compose 的 `.env`，请在启动环境中填入对应的密码。[Compose 配置模板](../../.env.example) · [后端启动说明](../README.md#快速启动)
 
 ```text
 SPRING_DATASOURCE_URL=jdbc:mysql://127.0.0.1:3306/trade_system
-SPRING_DATASOURCE_USERNAME=<MYSQL_USER>
-SPRING_DATASOURCE_PASSWORD=<MYSQL_PASSWORD>
+SPRING_DATASOURCE_USERNAME=root
+SPRING_DATASOURCE_PASSWORD=<MYSQL_ROOT_PASSWORD>
 SPRING_DATA_REDIS_HOST=127.0.0.1
 SPRING_DATA_REDIS_PORT=6379
 SPRING_DATA_REDIS_PASSWORD=<REDIS_PASSWORD>
 ```
+
+已有数据目录会保留原账号和密码。重建容器不会删除旧账号或重设 root 密码。切换前先确认本机能用 root 连接业务库，确认旧账号无人使用后再删除。无需清空数据目录。
