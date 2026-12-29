@@ -94,6 +94,10 @@ function dockerMock() {
     fs.writeFileSync(path.join(destination, 'index.json.lock'), '');
     const payload = `${service}:${state.marker || 'first'}`;
     const digest = createHash('sha256').update(payload).digest('hex');
+    if (state.ingestLocks) {
+      fs.mkdirSync(path.join(destination, 'ingest-locks'));
+      fs.writeFileSync(path.join(destination, 'ingest-locks', digest), '');
+    }
     fs.writeFileSync(path.join(destination, 'blobs', 'sha256', digest), payload);
   }
 }
@@ -229,6 +233,34 @@ test('unsafe roots, dot traversal and non-OCI service directories are rejected b
   assert.deepEqual(result.calls, []);
   assert.equal(fs.readFileSync(current.local('cache/cockpit/important.txt'), 'utf8'), 'preserve user data');
   assert.match(result.stderr, /non-OCI files: important\.txt/);
+});
+
+test('BuildKit ingest locks survive export and allow reuse of the backend cache', () => {
+  const current = fixture();
+  const options = { services: ['backend'], ingestLocks: true, push: true };
+  const first = run(current, options);
+  assert.equal(first.status, 0, first.diagnostic);
+  assert.ok(fs.statSync(current.local('cache/backend/ingest-locks/' + blob('backend', 'first'))).isFile());
+  const next = run(current, { ...options, marker: 'second' });
+  assert.equal(next.status, 0, next.diagnostic);
+  assert.ok(next.calls[0].includes('--cache-from'));
+  assert.equal(next.calls[1][0], 'push');
+  assert.deepEqual(fs.readdirSync(current.local('cache/backend/ingest-locks')), [blob('backend', 'second')]);
+});
+
+test('invalid ingest-locks entries are rejected before replacing a restored cache', () => {
+  const digest = blob('cockpit', 'first');
+  for (const suffix of ['', '/.unrelated', '/' + digest, '/' + digest + '/nested']) {
+    const current = fixture();
+    assert.equal(run(current).status, 0);
+    const file = current.local('cache/cockpit/ingest-locks' + suffix);
+    write(file, 'preserve');
+    const result = run(current);
+    assert.notEqual(result.status, 0, result.diagnostic);
+    assert.deepEqual(result.calls, []);
+    assert.match(result.stderr, /ingest-locks/);
+    assert.equal(fs.readFileSync(file, 'utf8'), 'preserve');
+  }
 });
 
 test('directories named like BuildKit locks are rejected before Docker runs', () => {

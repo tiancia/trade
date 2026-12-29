@@ -93,7 +93,7 @@ validate_cache_root() {
 }
 
 validate_service_cache() {
-  local directory=$1 entry links populated=false
+  local directory=$1 entry lock links populated=false
   [[ -e $directory || -L $directory ]] || return 0
   [[ -d $directory && ! -L $directory && $(realpath -e -- "$directory") == "$directory" ]] \
     || { cache_error 'service caches must be real directories'; return 1; }
@@ -104,6 +104,14 @@ validate_service_cache() {
     populated=true
     case "${entry##*/}" in
       blobs|ingest|index.json|oci-layout) ;;
+      # BuildKit keeps an empty lock file per ingest ref, named by its SHA-256 digest.
+      ingest-locks)
+        [[ -d $entry ]] || { cache_error 'ingest-locks must be a directory'; return 1; }
+        for lock in "$entry"/* "$entry"/.[!.]* "$entry"/..?*; do
+          [[ -e $lock ]] || continue
+          [[ -f $lock && ! -s $lock && ${lock##*/} =~ ^[0-9a-f]{64}$ ]] \
+            || { cache_error 'unexpected entry in ingest-locks'; return 1; }
+        done ;;
       # BuildKit uses lock files alongside the OCI layout.
       cache.lock|index.json.lock)
         [[ -f $entry ]] || { cache_error "${entry##*/} must be a regular file"; return 1; } ;;
