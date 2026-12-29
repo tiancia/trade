@@ -39,7 +39,8 @@ Options:
   --release FILE  Non-secret image manifest; deploy/validate: deploy/release.env
   --access MODE   private (default), or public with compose.public.yaml
   --no-pull       Require all needed images already loaded locally; never pull
-  --no-egress     Full release only: stop the proxy and leave it stopped
+  --no-egress     Full release only: leave the proxy stopped and reuse local
+                  MySQL, Redis and gateway images instead of pulling from Docker Hub
   --help          Show this help
 
 Services: backend cockpit x-console control-console egress gateway.
@@ -133,10 +134,9 @@ done
 FULL_DEPLOY=false
 if ((${#TARGETS[@]} == 0)); then
   FULL_DEPLOY=true
-  TARGETS=(egress backend cockpit x-console control-console gateway)
-  if [[ $NO_EGRESS == true ]]; then
-    TARGETS=(backend cockpit x-console control-console gateway)
-  fi
+  application_services=(backend cockpit x-console control-console)
+  TARGETS=("${application_services[@]}" gateway)
+  if [[ $NO_EGRESS == false ]]; then TARGETS=(egress "${TARGETS[@]}"); fi
 elif [[ $NO_EGRESS == true ]]; then
   fail '--no-egress requires a full release without individual services'
 fi
@@ -291,23 +291,30 @@ if [[ $ACTION == validate ]]; then
   exit 0
 fi
 
-pull_targets=("${TARGETS[@]}")
+required_services=("${TARGETS[@]}")
 if [[ $FULL_DEPLOY == true ]]; then
-  pull_targets+=(mysql redis)
+  required_services+=(mysql redis)
 fi
 # Complete every pull/image check before stopping or changing a container.
-if [[ $NO_PULL == true ]]; then
+if [[ $NO_PULL == false ]]; then
+  phase_start image_pull
+  if [[ $NO_EGRESS == true ]]; then
+    # Docker Hub uses the host SSH tunnel. Only the application registry bypasses it.
+    compose_run pull "${application_services[@]}"
+  else
+    compose_run pull "${required_services[@]}"
+  fi
+  phase_complete
+fi
+if [[ $NO_PULL == true || $NO_EGRESS == true ]]; then
   phase_start local_image_check
-  image_list=$(compose_run config --images "${pull_targets[@]}")
+  image_list=$(compose_run config --images "${required_services[@]}")
   [[ -n $image_list ]] || fail 'Compose returned no required images'
   while IFS= read -r image; do
     [[ -z $image ]] || docker image inspect "$image" >/dev/null
   done <<< "$image_list"
-else
-  phase_start image_pull
-  compose_run pull "${pull_targets[@]}"
+  phase_complete
 fi
-phase_complete
 
 if [[ $FULL_DEPLOY == true ]]; then
   mutation_started=true

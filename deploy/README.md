@@ -250,7 +250,11 @@ TCR 和 SSH 凭据只在 CNB 注入，不放进 GitHub 请求、构建上下文�
 | `mode=deploy` | 复用已发布镜像，必须在 `existing_release_manifest` 粘贴完整 `release.env` 文本 |
 | `mode=rollback` | 按服务器 `deploy/releases/previous.env` 回滚选定服务，不填写历史清单 |
 
-**VPS 暂不可用时**，选择 `service=all-no-egress` 和 `mode=build_deploy`，历史清单留空。CNB 构建并推送五个镜像，随发布脚本上传 [Compose 覆盖配置](scripts/compose.no-egress.yaml)。服务器保留现有代理配置和密钥，停止旧的 `egress`，不拉取、不启动也不等待它。后端仍等待 MySQL 和 Redis 就绪，照常执行数据库备份、迁移、健康检查和版本校验。原先通过代理访问的 OKX、Telegram 和 X 功能在停用期间不可用，发布脚本不会将这些请求改为直连。
+**VPS 暂不可用时**，选择 `service=all-no-egress` 和 `mode=build_deploy`，历史清单留空。CNB 构建并推送五个镜像，随发布脚本上传 [Compose 覆盖配置](scripts/compose.no-egress.yaml)。
+
+1. 国内服务器只从腾讯云拉取后端和三个前端镜像。MySQL、Redis 和 Nginx 复用服务器上与 Compose 配置匹配的本地镜像，跳过依赖宿主机代理的 Docker Hub 拉取。首次安装或更换基础镜像版本时，需提前在服务器上准备对应镜像。
+2. `local_image_check` 在更改容器前检查这七个镜像。缺少镜像时发布中止，补齐后可用 `mode=deploy` 和本次完整清单重试。
+3. 服务器保留代理配置和密钥，停止旧的 `egress`，不拉取、不启动也不等待它。后端仍等待 MySQL 和 Redis 就绪，照常执行数据库备份、迁移、健康检查和版本校验。原先通过代理访问的 OKX、Telegram 和 X 功能在停用期间不可用，发布脚本不会将这些请求改为直连。
 
 此选项按次生效。复用清单部署或回滚时仍需选 `all-no-egress`，手工执行全量 `release.sh` 时加 `--no-egress`。直接在 CNB 触发时显式传入 `SERVICE=all-no-egress`。VPS 恢复后，使用 `service=all` 和 `mode=build_deploy` 恢复包含代理的全量发布。
 

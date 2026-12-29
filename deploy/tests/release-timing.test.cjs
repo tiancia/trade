@@ -34,7 +34,7 @@ function mockTool() {
   const fs = require('node:fs');
   const [tool, ...args] = process.argv.slice(2);
   const state = JSON.parse(fs.readFileSync(process.env.TEST_STATE, 'utf8'));
-  const reject = (message) => { process.stderr.write(message + '\n'); process.exit(91); };
+  const reject = (message, code = 91) => { process.stderr.write(message + '\n'); process.exit(code); };
   const record = (call) => fs.appendFileSync(process.env.TEST_AUDIT, JSON.stringify(call) + '\n');
   const failIfSelected = (command) => {
     if (state.delay === command) {
@@ -53,6 +53,7 @@ function mockTool() {
   if (tool !== 'docker') reject('Unexpected executable');
   if (args[0] === 'image' && args[1] === 'inspect' && args.length === 3) {
     record({ tool, command: 'image_inspect', args: args.slice(2) });
+    if (state.missingImage === args[2]) reject('No such image: ' + args[2], 1);
     failIfSelected('image_inspect');
     process.exit(0);
   }
@@ -159,7 +160,7 @@ function run(options = {}) {
     ? manifest('current').replace(/^CONTROL_CONSOLE_IMAGE=.*\n/m, '') : manifest('current'));
   put(local(server + '/deploy/releases/previous.env'), manifest('previous'));
   put(local('state.json'), JSON.stringify({ fail: options.fail, exitCode: options.exitCode || 7,
-    lockBusy: options.lockBusy, delay: options.delay, delayMs: options.delayMs,
+    lockBusy: options.lockBusy, delay: options.delay, delayMs: options.delayMs, missingImage: options.missingImage,
     targetVersion: options.targetVersion ?? 2, currentVersion: options.currentVersion ?? 0,
     installedVersion: options.installedVersion, noLabel: options.noLabel,
     failedMigration: options.failedMigration, nonInnoDB: options.nonInnoDB }));
@@ -314,19 +315,45 @@ test('full deployment pulls everything first and times dependency startup before
 test('full no-egress release stops a previous proxy but never pulls, starts or waits for it', () => {
   const result = run({ full: true, noEgress: true });
   assert.equal(result.status, 0, result.diagnostic);
-  assertSuccessfulStages(result, ['validation', 'image_pull', 'dependencies_start', ...selectedStages.slice(2)]);
+  assertSuccessfulStages(result, ['validation', 'image_pull', 'local_image_check', 'dependencies_start', ...selectedStages.slice(2)]);
   const apps = ['backend', 'cockpit', 'x-console', 'control-console', 'gateway'];
   const call = (command) => result.calls.find((item) => item.command === command);
   for (const item of result.calls.filter((item) => item.composeFiles)) {
     assert.equal(item.composeFiles.at(-1), result.unix('incoming/compose.no-egress.yaml'));
   }
-  assert.deepEqual(call('pull').args, [...apps, 'mysql', 'redis']);
+  assert.deepEqual(result.calls.filter((item) => item.command === 'pull').map((item) => item.args),
+    [['backend', 'cockpit', 'x-console', 'control-console']]);
+  assert.deepEqual(call('config_images').args, ['--images', ...apps, 'mysql', 'redis']);
+  assert.deepEqual(result.calls.filter((item) => item.command === 'image_inspect').map((item) => item.args[0]),
+    ['trade/backend:desired', 'trade/cockpit:desired', 'trade/x-console:desired', 'trade/control-console:desired',
+      'nginx:alpine', 'mysql:8.4', 'redis:7']);
+  for (const command of ['dependencies', 'health']) {
+    const args = call(command).args;
+    assert.equal(args[args.indexOf('--pull') + 1], 'never');
+  }
   assert.deepEqual(call('dependencies').args.slice(-2), ['mysql', 'redis']);
   assert.deepEqual(call('stop').args, [...apps, 'egress']);
   assert.ok(call('health').args.includes('--no-deps'));
   assert.ok(!call('health').args.includes('egress'));
   assert.deepEqual(call('health').args.slice(-apps.length), apps);
   assert.equal(fs.readFileSync(result.local('server/deploy/releases/current.env'), 'utf8'), manifest('desired'));
+});
+
+test('missing local Redis blocks a no-egress deployment before any service or database changes', () => {
+  const result = run({ full: true, noEgress: true, missingImage: 'redis:7' });
+  assert.equal(result.status, 1, result.diagnostic);
+  assert.match(result.stderr, /No such image: redis:7/);
+  assert.match(result.stderr, /stage=local_image_check event=failed/);
+  assert.ok(!result.calls.some((item) => ['dependencies', 'stop', 'database_dump', 'health'].includes(item.command)));
+  assert.equal(fs.readFileSync(result.local('server/deploy/releases/current.env'), 'utf8'), manifest('current'));
+});
+
+test('no-egress rollback with --no-pull checks local images without contacting a registry', () => {
+  const result = run({ action: 'rollback', full: true, noEgress: true, noPull: true });
+  assert.equal(result.status, 0, result.diagnostic);
+  assert.ok(!result.calls.some((item) => item.command === 'pull'));
+  assert.equal(result.calls.filter((item) => item.command === 'image_inspect').length, 7);
+  assert.ok(!result.calls.find((item) => item.command === 'health').args.includes('egress'));
 });
 
 test('no-egress rejects partial releases and missing overrides before any container changes', () => {
