@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readFile } from "node:fs/promises";
+import { existsSync, readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
 import * as tradingApi from "../app/lib/trading-api.mjs";
@@ -17,6 +17,8 @@ import {
   formatReturnFraction,
   refreshCursorPage,
   marketDataIsFresh,
+  eventBusState,
+  fixedDelayLabel,
   backtestSelectionForStrategy,
   decisionIndicatorEntries,
   intradayModes,
@@ -57,11 +59,23 @@ test("AI timestamps use the trading zone even in a UTC browser and preserve epoc
   }
 });
 
+test("bus intake, saturation and scheduler intervals follow runtime settings", () => {
+  const ready = { running: true, accepting: true, queueDepth: 5, queueCapacity: 10, failed: 2 };
+  assert.deepEqual(eventBusState(ready), { label: "接收中", healthy: true });
+  assert.deepEqual(eventBusState({ ...ready, running: false }), { label: "已停止", healthy: false });
+  assert.deepEqual(eventBusState({ ...ready, accepting: false }), { label: "暂停接收", healthy: false });
+  assert.deepEqual(eventBusState({ ...ready, queueDepth: 10 }), { label: "队列已满", healthy: false });
+  assert.equal(fixedDelayLabel(120_000), "间隔 2 分钟");
+  assert.equal(fixedDelayLabel(2500), "间隔 2.5 秒");
+  assert.equal(fixedDelayLabel(undefined), "间隔未知");
+});
+
 test("market freshness requires a recent observation and the current candle period", () => {
   const now = Date.parse("2026-10-22T08:04:30Z");
   const candles = [{ ts: String(Date.parse("2026-10-22T08:04:00Z")) }];
   assert.equal(marketDataIsFresh(candles, "1m", now - 15_000, now), true);
   assert.equal(marketDataIsFresh(candles, "1m", now - 30_001, now), false);
+  assert.equal(marketDataIsFresh(candles, "1m", Number.NaN, now), false);
   assert.equal(marketDataIsFresh([{ ts: String(now - 180_000) }], "1m", now, now), false);
   assert.equal(marketDataIsFresh([{ ts: String(now + 60_000) }], "1m", now, now), false);
   assert.equal(marketDataIsFresh([], "1m", now, now), false);
@@ -72,12 +86,48 @@ test("market freshness requires a recent observation and the current candle peri
   assert.equal(marketDataIsFresh(fiveMinute, "5m", nextPeriod, nextPeriod), false);
 });
 
+// Compile each production module once. Every mount still gets its own state, timers and network.
+const compiledModules = new Map();
+function mountModules(hooks, environment) {
+  const modules = new Map();
+  const root = new URL("../app/", import.meta.url);
+  const jsx = (type, props) => ({ type, props });
+  function load(name, parent = root) {
+    if (name === "react") return hooks;
+    if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
+    if (name === "lucide-react") return {};
+    const url = new URL(name, parent);
+    if (url.href === new URL("lib/trading-api.mjs", root).href) return tradingApi;
+    if (!url.href.startsWith(root.href)) throw new Error('Unexpected import: ' + name);
+    if (modules.has(url.href)) return modules.get(url.href);
+    if (!compiledModules.has(url.href)) {
+      const file = new URL(url.href + (existsSync(new URL(url.href + ".ts")) ? ".ts" : ".tsx"));
+      const compiled = ts.transpileModule(readFileSync(file, "utf8"), {
+        fileName: file.pathname,
+        compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+      }).outputText;
+      compiledModules.set(url.href, compiled);
+    }
+    const exports = {};
+    modules.set(url.href, exports);
+    vm.runInNewContext(compiledModules.get(url.href), {
+      exports, process: { env: {} }, URL, Headers, AbortController, AbortSignal, Error, ...environment,
+      require: (dependency) => load(dependency, url),
+    }, { filename: url.pathname });
+    return exports;
+  }
+  return load;
+}
+
 // Mount the real page with inert JSX and hooks so transport completion order is
 // exercised without adding a DOM test framework to the production dependency tree.
-async function mountMarketRequests({ runtime = {}, configuration, history = [], dataMode = "demo", connected = false, tasks } = {}) {
+async function mountMarketRequests({ runtime = {}, configuration, history = [], dataMode = "demo", connected = false, tasks, view = "overview" } = {}) {
   const callbacks = [];
   const effects = [];
   const states = [];
+  const refs = [];
+  let stateIndex = 0;
+  let refIndex = 0;
   const pending = [];
   const timers = [];
   const sources = [];
@@ -89,25 +139,18 @@ async function mountMarketRequests({ runtime = {}, configuration, history = [], 
       let value = typeof initial === "function" ? initial() : initial;
       if (renderingEditor && editorIndex < editorStates.length) value = editorStates[editorIndex++];
       else if (value?.runtime) value = { ...value, runtime: { ...value.runtime, ...runtime }, ...(tasks ? { tasks } : {}) };
+      else if (value === "overview") value = view;
       else if (value === "demo") value = dataMode;
       else if (states.length === 3) value = connected;
-      const state = { value };
-      states.push(state);
+      const state = states[stateIndex++] ??= { value };
       return [state.value, (next) => { state.value = typeof next === "function" ? next(state.value) : next; }];
     },
-    useRef: (current) => ({ current }),
+    useRef: (current) => refs[refIndex++] ??= { current },
     useCallback: (callback) => { callbacks.push(callback); return callback; },
     useMemo: (callback) => callback(),
     useEffect: (callback, dependencies) => { effects.push({ callback, dependencies }); },
   };
-  const exports = {};
-  const source = await readFile(new URL("../app/page.tsx", import.meta.url), "utf8");
-  const compiled = ts.transpileModule(`${source}\nexport { ConfigurationEditor as testConfigurationEditor, mergeCandles as testMergeCandles };`, {
-    fileName: "page.tsx",
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
-  }).outputText;
-  vm.runInNewContext(compiled, {
-    exports, process: { env: {} }, URL, Headers, AbortController, AbortSignal,
+  const load = mountModules(hooks, {
     window: { setTimeout: (callback) => timers.push(callback), clearTimeout() {}, setInterval() {}, clearInterval() {} },
     EventSource: class {
       listeners = {};
@@ -116,15 +159,12 @@ async function mountMarketRequests({ runtime = {}, configuration, history = [], 
       close() {}
     },
     fetch(url, init) { return new Promise((resolve, reject) => pending.push({ url, init, resolve, reject })); },
-    require(name) {
-      if (name === "react") return hooks;
-      if (name === "react/jsx-runtime") return { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) };
-      if (name === "lucide-react") return {};
-      if (name === "./lib/trading-api.mjs") return tradingApi;
-      throw new Error(`Unexpected import: ${name}`);
-    },
   });
-  const tree = exports.default();
+  const render = () => {
+    stateIndex = refIndex = 0;
+    return load("./page").default();
+  };
+  const tree = render();
   return {
     refresh: callbacks.find((callback) => callback.toString().includes("/api/trading/runtime/status")),
     snapshot: states.find((state) => state.value?.runtime),
@@ -135,12 +175,11 @@ async function mountMarketRequests({ runtime = {}, configuration, history = [], 
     effect: effects.find((effect) => effect.dependencies[0] === "1m").callback,
     market: states.find((state) => state.value?.candles),
     stream: states.find((state) => state.value === "connecting"),
-    backtestInstrument: states.find((state) => state.value === "BTC-USDT"),
-    openBacktest: callbacks.find((callback) => callback.toString().includes("setBacktestInstrument")),
-    mergeCandles: exports.testMergeCandles,
+    render,
+    mergeCandles: load("./useCandleMarket").mergeCandles,
     renderEditor() {
       renderingEditor = true;
-      return exports.testConfigurationEditor({ strategyId: configuration.strategyId, connected: true, onSaved() {} });
+      return load("./StrategiesView").ConfigurationEditor({ strategyId: configuration.strategyId, connected: true, onSaved() {} });
     },
     pending, timers, sources,
   };
@@ -177,25 +216,13 @@ async function mountPaperPanel(panelName = "PaperSimulationPanel", dataMode = "l
     },
     useEffect(callback, deps) { effect = callback; dependencies = deps; },
   };
-  const exports = {};
-  const source = await readFile(new URL("../app/page.tsx", import.meta.url), "utf8");
-  const compiled = ts.transpileModule(`${source}\nexport { ${panelName} as testPaperPanel };`, {
-    fileName: "page.tsx", compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
-  }).outputText;
-  vm.runInNewContext(compiled, {
-    exports, process: { env: {} }, URL, Headers, AbortController, AbortSignal,
+  const load = mountModules(hooks, {
     window: { setTimeout: (callback) => timers.push(callback), clearTimeout() {}, setInterval: (callback) => timers.push(callback), clearInterval() {},
       addEventListener(name, callback) { listeners[name] = callback; }, removeEventListener(name) { delete listeners[name]; } },
     fetch(url, init) { return new Promise((resolve, reject) => pending.push({ url, init, resolve, reject })); },
-    require(name) {
-      if (name === "react") return hooks;
-      if (name === "react/jsx-runtime") return { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) };
-      if (name === "lucide-react") return {};
-      if (name === "./lib/trading-api.mjs") return tradingApi;
-      throw new Error(`Unexpected import: ${name}`);
-    },
   });
-  const render = (props = {}) => { stateIndex = 0; refIndex = 0; return exports.testPaperPanel({ dataMode, executionMode: "PAPER", refreshToken: 0, onCurrentChange() {}, ...props }); };
+  const Panel = load("./" + panelName)[panelName];
+  const render = (props = {}) => { stateIndex = 0; refIndex = 0; return Panel({ dataMode, executionMode: "PAPER", refreshToken: 0, onCurrentChange() {}, ...props }); };
   const flush = () => new Promise((resolve) => setImmediate(resolve));
   return { render, flush, pending, listeners, dependencies: () => dependencies, load() { const cleanup = effect(); timers.shift()?.(); return cleanup; } };
 }
@@ -443,9 +470,9 @@ test("a rejected paper deletion retains the session and reports a conflict", asy
   assert.ok(!findElement(tree, (node) => node.props?.["aria-label"] === "确认删除模拟会话"));
 });
 
-function resolveSnapshot(pending, marker) {
+function resolveSnapshot(pending, marker, strategies = [{ id: `strategy-${marker}` }]) {
   const values = [
-    { executionMode: "LIVE", marker }, { accepted: marker }, [{ id: `strategy-${marker}` }],
+    { executionMode: "LIVE", marker }, { accepted: marker }, strategies,
     [{ id: "trading", running: true, loops: [] }], [{ runId: `run-${marker}` }],
   ];
   pending.forEach((item, index) => item.resolve(Response.json(values[index])));
@@ -504,6 +531,18 @@ test("a refresh started before a stop response cannot restore the old running st
   assert.equal(harness.snapshot.value.tasks[0].running, false);
 });
 
+test("a background refresh cannot replace a saved strategy with the parameters it read before the save", async () => {
+  const harness = await mountMarketRequests({ dataMode: "live", connected: true, view: "strategies" });
+  const loading = harness.refresh(true);
+  const strategies = findElement(harness.tree, (node) => node.props?.onConfigurationSaved);
+  const strategyId = harness.snapshot.value.strategies[0].id;
+  const params = { "buy-quote-amount": "73" };
+  strategies.props.onConfigurationSaved({ strategyId, params });
+  resolveSnapshot(harness.pending, 1, [{ id: strategyId, params: { "buy-quote-amount": "12" } }]);
+  await loading;
+  assert.deepEqual(harness.snapshot.value.strategies.find((strategy) => strategy.id === strategyId)?.params, params);
+});
+
 test("stopping during a disconnection still submits a real command", async () => {
   const harness = await mountMarketRequests({ dataMode: "live", connected: false });
   const toggle = findElement(harness.tree, (node) => node.props?.["aria-label"] === "停止交易自动化");
@@ -543,6 +582,30 @@ test("late candle requests cannot replace a newer interval", async () => {
   assert.equal(harness.market.value.bar, "5m");
 });
 
+function openBacktestDialog(harness) {
+  const open = findElement(harness.tree, (node) => node.type === "button" && node.props.children?.includes?.("新建回测"));
+  open.props.onClick();
+  return findElement(harness.render(), (node) => node.props?.initialInstrument);
+}
+
+test("a rejected backtest is displayed once as failed even if a refresh also saw it", async () => {
+  const harness = await mountMarketRequests({ dataMode: "live", connected: true });
+  const dialog = openBacktestDialog(harness);
+  const payload = buildBacktestPayload(request);
+  const submission = dialog.props.onSubmit(payload);
+  assert.equal(harness.pending[0].init.method, "POST");
+  const refresh = harness.refresh(true);
+  resolveSnapshot(harness.pending.slice(1), 5);
+  await refresh;
+  const run = { runId: "run-5", request: payload, status: "FAILED", error: "Queue full" };
+  harness.pending[0].resolve(Response.json(run, { status: 202 }));
+  await submission;
+  assert.equal(harness.snapshot.value.backtests.length, 1);
+  assert.equal(harness.snapshot.value.backtests[0].status, "FAILED");
+  const toast = findElement(harness.render(), (node) => node.props?.role === "status");
+  assert.match(toast.props.children.join(""), /回测失败/);
+});
+
 test("current runtime instrument drives REST, SSE and backtest defaults", async () => {
   const harness = await mountMarketRequests({ runtime: { instId: "SOL-USDC", baseCcy: "SOL", quoteCcy: "USDC" } });
   const pending = harness.load("15m", new AbortController().signal);
@@ -551,8 +614,9 @@ test("current runtime instrument drives REST, SSE and backtest defaults", async 
   await pending;
   const cleanup = harness.effect();
   assert.match(harness.sources[0].url, /instId=SOL-USDC&bar=1m/);
-  harness.openBacktest();
-  assert.equal(harness.backtestInstrument.value, "SOL-USDC");
+  const dialog = openBacktestDialog(harness);
+  const form = dialog.type(dialog.props);
+  assert.equal(findElement(form, (node) => node.props?.name === "instId").props.value, "SOL-USDC");
   cleanup();
 });
 
@@ -565,6 +629,19 @@ test("unknown strategy types render recorded parameters without enabling edits",
   assert.match(tree, /future-threshold/);
   assert.doesNotMatch(tree, /configuration-form/);
   assert.throws(() => buildStrategyParametersPayload({ expectedVersion: 1, reason: "unsupported", type: configuration.type, params: configuration.params }), /暂不支持编辑/);
+});
+
+test("small prices use their actual quote currency and have distinct ticks", () => {
+  const { MarketPanel } = mountModules({ useMemo: (fn) => fn() }, {})("./MarketPanel");
+  const market = {
+    instrumentId: "SOL-BTC", bar: "1m", source: "SSE",
+    candles: [{ ts: "1000", open: "0.00111", high: "0.00113", low: "0.00110", close: "0.00112" }],
+  };
+  const tree = MarketPanel({ market, chartBar: "1m", clientReady: false });
+  const label = findElement(tree, (node) => node.type === "strong").props.children.join("");
+  assert.match(label, /^0\.001120* BTC$/);
+  const scale = findElement(tree, (node) => node.props?.className === "price-scale");
+  assert.equal(new Set(scale.props.children.map((tick) => tick.props.children)).size, 5);
 });
 
 test("a first stream candle cannot carry previous instrument or interval history into the new series", async () => {
@@ -580,6 +657,72 @@ test("a first stream candle cannot carry previous instrument or interval history
   assert.deepEqual(Array.from(harness.market.value.candles, (candle) => candle.close), ["3200"]);
   const changedBar = harness.mergeCandles(harness.market.value, { ...update, bar: "15m", candles: [{ ts: "1000", close: "3300" }] });
   assert.deepEqual(Array.from(changedBar.candles, (candle) => candle.close), ["3300"]);
+  cleanup();
+});
+
+test("the first real candle replaces demo history even for the same instrument and interval", async () => {
+  const harness = await mountMarketRequests();
+  const cleanup = harness.effect();
+  assert.equal(harness.market.value.source, "DEMO");
+  const now = Date.now();
+  const candle = { ts: String(Math.floor(now / 60_000) * 60_000), close: "71000" };
+  harness.sources[0].listeners.candle({ data: JSON.stringify({
+    instrumentId: "BTC-USDT", bar: "1m", receivedAt: new Date(now).toISOString(), candles: [candle],
+  }) });
+  assert.equal(harness.market.value.source, "SSE");
+  assert.deepEqual(Array.from(harness.market.value.candles, (row) => row.close), ["71000"]);
+  cleanup();
+});
+
+test("out-of-order pushes within the freshness window cannot rewind a price or reopen a confirmed bar", async () => {
+  const harness = await mountMarketRequests();
+  const cleanup = harness.effect();
+  const now = Date.now();
+  const ts = String(Math.floor(now / 60_000) * 60_000 - 60_000);
+  const send = (lag, close, confirm) => harness.sources[0].listeners.candle({ data: JSON.stringify({
+    instrumentId: "BTC-USDT", bar: "1m", receivedAt: new Date(now - lag).toISOString(),
+    candles: [{ ts, close, confirm }],
+  }) });
+  send(2_000, "104", "0");
+  send(4_000, "102", "0");
+  assert.equal(harness.market.value.candles.at(-1).close, "104");
+  send(1_000, "105", "1");
+  send(0, "103", "0");
+  assert.equal(harness.market.value.candles.at(-1).close, "105");
+  assert.equal(harness.market.value.candles.at(-1).confirm, "1");
+  cleanup();
+});
+
+test("a late snapshot keeps newer push prices and fills in missing history", async () => {
+  const harness = await mountMarketRequests();
+  const cleanup = harness.effect();
+  const now = Date.now();
+  const latest = Math.floor(now / 60_000) * 60_000;
+  const series = { instrumentId: "BTC-USDT", bar: "1m" };
+  const listeners = harness.sources[0].listeners;
+  listeners.candle({ data: JSON.stringify({ ...series, receivedAt: new Date(now).toISOString(),
+    candles: [{ ts: String(latest), close: "105" }] }) });
+  listeners.snapshot({ data: JSON.stringify({ ...series, checkedAt: new Date(now - 2_000).toISOString(),
+    candles: [{ ts: String(latest - 60_000), close: "98" }, { ts: String(latest), close: "103" }] }) });
+  assert.deepEqual(Array.from(harness.market.value.candles, (row) => row.close), ["98", "105"]);
+  assert.equal(apiTimestampMillis(harness.market.value.checkedAt), now);
+  cleanup();
+});
+
+test("a correction to a previous bar cannot refresh the current price", async () => {
+  const harness = await mountMarketRequests();
+  const cleanup = harness.effect();
+  const now = Date.now();
+  const latest = Math.floor(now / 60_000) * 60_000;
+  const series = { instrumentId: "BTC-USDT", bar: "1m" };
+  const listeners = harness.sources[0].listeners;
+  listeners.snapshot({ data: JSON.stringify({ ...series, checkedAt: new Date(now - 45_000).toISOString(),
+    candles: [{ ts: String(latest), close: "105" }] }) });
+  listeners.candle({ data: JSON.stringify({ ...series, receivedAt: new Date(now).toISOString(),
+    candles: [{ ts: String(latest - 60_000), close: "99", confirm: "1" }] }) });
+  const { candles, checkedAt } = harness.market.value;
+  assert.deepEqual(Array.from(candles, (row) => row.close), ["99", "105"]);
+  assert.equal(marketDataIsFresh(candles, series.bar, apiTimestampMillis(checkedAt), now), false);
   cleanup();
 });
 
@@ -698,6 +841,13 @@ test("builds the required backend backtest range from local input times", () => 
   assert.equal(payload.forceCloseAtEnd, true);
   assert.equal(payload.includeUnconfirmed, false);
   assert.equal(payload.maxCandles, 10000);
+});
+
+test("a spot simulation rejects derivative or incomplete instrument names", () => {
+  for (const instId of ["BTC-USDT-SWAP", "BTC-USD-261225", "BTC-USD-261225-80000-C", "BTC", "BTC-", "-USDT"]) {
+    assert.throws(() => buildBacktestPayload({ ...request, instId }), /现货/);
+  }
+  assert.equal(buildBacktestPayload({ ...request, instId: " sol-usdc " }).instId, "SOL-USDC");
 });
 
 const params = {

@@ -24,11 +24,13 @@ npm run dev
 
 | 页面功能 | 使用要点 |
 | --- | --- |
-| 行情 | SSE 接收 K 线增量，页面可见时每 15 秒核对 HTTP 快照。页面按数据时间判断行情是否过期，标的和币种来自后端运行状态 |
+| 行情 | [行情订阅](app/useCandleMarket.ts) 通过 SSE 接收增量，页面可见时每 15 秒核对 HTTP 快照。同一根 K 线按观测时间合并，已收盘的价格不会被未收盘数据覆盖。[行情面板](app/MarketPanel.tsx) 使用当前交易对的计价币，修正历史 K 线不会刷新当前价格的时间 |
 | 策略与模拟资金 | 切换策略、修改参数或删除模拟会话均校验版本。删除会话会一并删除它的模拟成交、资金曲线和风险记录。筛选策略版本时，曲线仍表示整段会话净值。[模拟资金说明](../../docs/trading/SIMULATION.md) |
 | Trading AI | 查看评估时间、当前策略、变更前后的参数与执行原因。[策略顾问](../../docs/trading/AI.md) |
 | 历史回测 | 默认最近 24 小时，可指定起止时间。提交后从任务列表查看运行结果和失败原因。[回测周期、接口与指标](../../docs/trading/BACKTEST.md) |
 | 任务控制 | 驾驶舱启停当前实例的 `trading` 任务。持久化模块开关在[功能控制台](../control-console/README.md)管理 |
+
+页面入口负责导航、快照和跨面板操作。[策略配置](app/StrategiesView.tsx)、[模拟账户](app/PaperSimulationPanel.tsx)、[AI 评估](app/TradingAiPanel.tsx)、[决策](app/DecisionPanel.tsx)、[事件](app/EventsView.tsx)、[回测表单](app/BacktestDialog.tsx)和[回测列表](app/BacktestsView.tsx)各自维护展示逻辑。请求与写入头集中在 [request.ts](app/lib/request.ts)，演示数据单独放在 [demo.ts](app/lib/demo.ts)。
 
 ## 构建与检查
 
@@ -39,4 +41,4 @@ npm run dev
 | `npm run lint` | 静态代码检查 |
 | `npx tsc --noEmit --incremental false` | 独立类型检查 |
 
-Windows 与 Docker 构建共用 [font-urls.ts](build/font-urls.ts) 处理 vinext 字体路径，生成的 HTML 应使用站点静态资源 URL。依赖版本及 overrides 维护在 [package.json](package.json) 和[锁文件](package-lock.json)，升级后用 `npm audit` 检查依赖，并用 `npm test` 验证渲染与代理。
+Windows 与 Docker 构建共用 [font-urls.ts](build/font-urls.ts) 处理 vinext 字体路径。复用其他工作目录的字体缓存时，生成的 HTML 仍应指向当前站点的静态资源 URL。依赖版本及 overrides 维护在 [package.json](package.json) 和[锁文件](package-lock.json)，升级后用 `npm audit` 检查依赖，并用 `npm test` 验证渲染与代理。

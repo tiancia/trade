@@ -1,5 +1,20 @@
 const EPOCH_MILLISECONDS_THRESHOLD = 100_000_000_000;
 
+/** Current intake and capacity are independent of the cumulative failure counters. */
+export function eventBusState({ running, accepting, queueDepth, queueCapacity }) {
+  if (!running) return { label: "已停止", healthy: false };
+  if (!accepting) return { label: "暂停接收", healthy: false };
+  if (queueCapacity <= 0 || queueDepth >= queueCapacity) return { label: "队列已满", healthy: false };
+  return { label: "接收中", healthy: true };
+}
+
+export function fixedDelayLabel(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return "间隔未知";
+  if (ms === 0) return "无等待";
+  if (ms % 60_000 === 0) return `间隔 ${ms / 60_000} 分钟`;
+  return `间隔 ${ms / 1_000} 秒`;
+}
+
 /** The persisted eligibility window is distinct from the scheduler's one-minute polling tick. */
 export function aiReviewScheduleLabel(enabled, running, nextReviewAt, now = Date.now(), zone = "Asia/Shanghai") {
   if (!enabled) return "AI 未启用";
@@ -50,7 +65,7 @@ export function reconcileCockpitRefresh(previous, endpoints) {
  */
 export function marketDataIsFresh(candles, bar, receivedAt, now) {
   const interval = { "1m": 60_000, "5m": 300_000, "15m": 900_000, "1h": 3_600_000, "4h": 14_400_000 }[bar.toLowerCase()];
-  if (!interval || !Number.isFinite(now) || receivedAt <= 0 || receivedAt > now + 1_000 || now - receivedAt > 30_000) return false;
+  if (!interval || !Number.isFinite(now) || !Number.isFinite(receivedAt) || receivedAt <= 0 || receivedAt > now + 1_000 || now - receivedAt > 30_000) return false;
   const latest = Math.max(0, ...candles.map((candle) => Number(candle.ts)).filter(Number.isFinite));
   return latest > 0 && latest <= now && Math.floor(latest / interval) === Math.floor(now / interval);
 }
@@ -126,9 +141,10 @@ export function researchParameters(strategyId, instId) {
  */
 export function buildBacktestPayload(values) {
   const strategyId = values.strategyId.trim();
-  const instId = values.instId.trim();
+  const instId = values.instId.trim().toUpperCase();
   const bar = values.bar.trim();
   if (!strategyId || !instId || !bar) throw new Error("请选择策略、交易标的和 K 线周期");
+  if (!/^[^\s-]+-[^\s-]+$/.test(instId)) throw new Error("回测仅支持现货交易对，例如 BTC-USDT");
   if (!values.from.trim() || !values.to.trim()) throw new Error("请选择回测开始和结束时间");
 
   const from = new Date(values.from);

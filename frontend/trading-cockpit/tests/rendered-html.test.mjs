@@ -66,6 +66,7 @@ test("production HTTP serves every page script, stylesheet and self-hosted font"
     assert.equal(response?.status, 200, diagnostics);
     const html = await response.text();
     assert.doesNotMatch(html, /url\(["']?(?:file:|[A-Za-z]:[\\/])/i, "Font CSS must never expose filesystem URLs");
+    assert.doesNotMatch(html, /\/\.vinext\/fonts\//, "Font URLs must not refer to a build-time cache");
     const assets = new Set([...html.matchAll(/(?:src|href)="(\/[^" ]+\.(?:js|css))"/g)].map((match) => match[1]));
     assert.ok([...assets].some((asset) => asset.endsWith(".js")), "Page must load its client scripts");
     assert.ok([...assets].some((asset) => asset.endsWith(".css")), "Page must load its styles");
@@ -106,17 +107,18 @@ test("removes starter-only assets and metadata", async () => {
 });
 
 test("wires strategy activation and live candle streaming to the trading backend", async () => {
-  const [page, worker] = await Promise.all([
+  const [page, market, worker] = await Promise.all([
     readFile(new URL("app/page.tsx", root), "utf8"),
+    readFile(new URL("app/useCandleMarket.ts", root), "utf8"),
     readFile(new URL("worker/index.ts", root), "utf8"),
   ]);
 
   assert.match(page, /\/api\/trading\/strategies\/active/);
   assert.match(page, /method:\s*"PUT"/);
-  assert.match(page, /new EventSource\(streamUrl\)/);
-  assert.match(page, /\/api\/trading\/market\/candles\/stream/);
-  assert.match(page, /行情正常 · 推送已连接/);
-  assert.match(page, /行情已过期 · 15 秒重试/);
+  assert.match(market, /new EventSource\(streamUrl\)/);
+  assert.match(market, /\/api\/trading\/market\/candles\/stream/);
+  assert.match(market, /行情正常 · 推送已连接/);
+  assert.match(market, /行情已过期 · 15 秒重试/);
   assert.match(worker, /env\.TRADE_API_URL/);
   assert.match(worker, /url\.pathname\.startsWith\("\/api\/"\)/);
 });
