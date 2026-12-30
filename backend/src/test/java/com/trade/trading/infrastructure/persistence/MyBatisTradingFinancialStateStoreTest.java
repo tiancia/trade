@@ -65,6 +65,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -124,6 +125,25 @@ class MyBatisTradingFinancialStateStoreTest {
 
     @Autowired
     private PlatformTransactionManager transactionManager;
+
+    @Test
+    void readsAndSavesLockCurrentRiskStateOncePerCall() {
+        var mapper = mock(TradingFinancialStateMapper.class);
+        var repository = new MyBatisTradingFinancialStateStore(mapper);
+        var initial = new TradingRiskStateRow().setAccountScope("live").setVersion(0);
+        var current = new TradingRiskStateRow().setAccountScope("live").setVersion(1).setConsecutiveLosses(2);
+        when(mapper.lockRiskState("live")).thenReturn(initial, current);
+        when(mapper.updateRiskState(any())).thenReturn(1);
+
+        repository.getOrCreateRiskState("live", null);
+        var state = repository.getOrCreateRiskState("live", null);
+        assertEquals(2, state.getConsecutiveLosses());
+        repository.saveRiskState("live", state);
+
+        verify(mapper).insertRiskStateIfAbsent(any());
+        verify(mapper, times(3)).lockRiskState("live");
+        verify(mapper).updateRiskState(current);
+    }
 
     @TempDir
     Path tempDir;

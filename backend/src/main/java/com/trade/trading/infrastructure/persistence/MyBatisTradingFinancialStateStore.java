@@ -1,9 +1,6 @@
 package com.trade.trading.infrastructure.persistence;
 
-import org.springframework.cache.Cache;
-import org.springframework.cache.concurrent.ConcurrentMapCache;
-import org.springframework.cache.transaction.TransactionAwareCacheDecorator;
-
+import com.trade.common.support.CommittedKeys;
 import com.trade.trading.domain.order.PositionAccounting;
 import com.trade.trading.port.TradingFinancialStateStore;
 import com.trade.trading.domain.model.TradingPositionState;
@@ -14,6 +11,9 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.List;
+import java.util.Objects;
+import java.util.function.UnaryOperator;
 
 /**
  * MySQL-backed financial state store.
@@ -24,11 +24,11 @@ import java.time.Instant;
  */
 @Component
 public class MyBatisTradingFinancialStateStore implements TradingFinancialStateStore {
-    private final Cache initializedRows = new TransactionAwareCacheDecorator(
-            new ConcurrentMapCache("initialized-rows"));
-
     private static final String NET_POSITION = "net";
 
+    private final CommittedKeys<Long> fillKeys = new CommittedKeys<>();
+    private final CommittedKeys<List<String>> positionKeys = new CommittedKeys<>();
+    private final CommittedKeys<String> riskKeys = new CommittedKeys<>();
     private final TradingFinancialStateMapper mapper;
 
     public MyBatisTradingFinancialStateStore(TradingFinancialStateMapper mapper) {
@@ -43,12 +43,7 @@ public class MyBatisTradingFinancialStateStore implements TradingFinancialStateS
             BigDecimal seedQuantity,
             BigDecimal seedAverageCost
     ) {
-        insertPositionIfAbsent(accountScope, instId, seedQuantity, seedAverageCost);
-        TradingPositionRow row = mapper.lockPosition(accountScope, instId);
-        if (row == null) {
-            throw new IllegalStateException("Trading position disappeared after initialization");
-        }
-        return toPositionState(row);
+        return toPositionState(lockPosition(accountScope, instId, seedQuantity, seedAverageCost));
     }
 
     @Override
@@ -101,31 +96,25 @@ public class MyBatisTradingFinancialStateStore implements TradingFinancialStateS
     @Override
     @Transactional
     public TradingRiskState getOrCreateRiskState(String accountScope, TradingRiskState seed) {
-        insertRiskIfAbsent(accountScope, seed);
-        TradingRiskStateRow row = mapper.lockRiskState(accountScope);
-        if (row == null) {
-            throw new IllegalStateException("Trading risk state disappeared after initialization");
-        }
-        return toRiskState(row);
+        return toRiskState(lockRiskState(accountScope, seed));
     }
 
     @Override
     @Transactional
     public TradingRiskState saveRiskState(String accountScope, TradingRiskState riskState) {
-        insertRiskIfAbsent(accountScope, riskState);
-        return updateRiskState(accountScope, ignored -> riskState);
+        return saveRiskState(lockRiskState(accountScope, riskState), riskState);
     }
 
     @Override
     @Transactional
-    public TradingRiskState updateRiskState(String accountScope, java.util.function.UnaryOperator<TradingRiskState> transition) {
-        insertRiskIfAbsent(accountScope, null);
-        TradingRiskStateRow row = mapper.lockRiskState(accountScope);
-        if (row == null) {
-            throw new IllegalStateException("Trading risk state cannot be locked: " + accountScope);
-        }
+    public TradingRiskState updateRiskState(String accountScope, UnaryOperator<TradingRiskState> transition) {
+        TradingRiskStateRow row = lockRiskState(accountScope, null);
+        return saveRiskState(row, transition.apply(toRiskState(row)));
+    }
+
+    private TradingRiskState saveRiskState(TradingRiskStateRow row, TradingRiskState riskState) {
         Instant committedTradeTime = row.getLastTradeTime();
-        copyRiskControlState(java.util.Objects.requireNonNull(transition.apply(toRiskState(row))), row);
+        copyRiskControlState(Objects.requireNonNull(riskState), row);
         if (committedTradeTime != null && (row.getLastTradeTime() == null
                 || committedTradeTime.isAfter(row.getLastTradeTime()))) {
             row.setLastTradeTime(committedTradeTime);
@@ -133,7 +122,7 @@ public class MyBatisTradingFinancialStateStore implements TradingFinancialStateS
         row.setVersion(row.getVersion() + 1)
                 .setUpdatedAt(Instant.now());
         if (mapper.updateRiskState(row) != 1) {
-            throw new IllegalStateException("Trading risk state update lost: " + accountScope);
+            throw new IllegalStateException("Trading risk state update lost: " + row.getAccountScope());
         }
         return toRiskState(row);
     }
@@ -141,7 +130,7 @@ public class MyBatisTradingFinancialStateStore implements TradingFinancialStateS
     @Override
     @Transactional
     public TradingRiskState recordReconciliationSuccess(String accountScope, Instant reconciledAt) {
-        insertRiskIfAbsent(accountScope, null);
+        lockRiskState(accountScope, null);
         Instant now = Instant.now();
         if (mapper.recordReconciliationSuccess(
                 accountScope,
@@ -160,7 +149,7 @@ public class MyBatisTradingFinancialStateStore implements TradingFinancialStateS
             Instant reconciledAt,
             String error
     ) {
-        insertRiskIfAbsent(accountScope, null);
+        lockRiskState(accountScope, null);
         Instant now = Instant.now();
         if (mapper.recordReconciliationFailure(
                 accountScope,
@@ -201,20 +190,7 @@ public class MyBatisTradingFinancialStateStore implements TradingFinancialStateS
         }
         String normalizedSide = normalizeSide(side);
 
-        OrderFillLedgerRow seed = new OrderFillLedgerRow()
-                .setOrderId(orderId)
-                .setSide(normalizedSide)
-                .setCumulativeFilledSize(BigDecimal.ZERO)
-                .setAppliedPositionQuantity(BigDecimal.ZERO)
-                .setAppliedQuoteCost(BigDecimal.ZERO)
-                .setVersion(0)
-                .setCreatedAt(Instant.now())
-                .setUpdatedAt(Instant.now());
-        initializeOnce(java.util.List.of("fill", orderId), () -> mapper.insertFillLedgerIfAbsent(seed), () -> mapper.lockFillLedger(orderId) != null);
-        OrderFillLedgerRow ledger = mapper.lockFillLedger(orderId);
-        if (ledger == null) {
-            throw new IllegalStateException("Order fill ledger cannot be locked: " + orderId);
-        }
+        OrderFillLedgerRow ledger = lockFillLedger(orderId, normalizedSide);
         if (!normalizedSide.equalsIgnoreCase(ledger.getSide())) {
             throw new IllegalStateException("Order side changed during reconciliation: orderId=" + orderId);
         }
@@ -244,7 +220,7 @@ public class MyBatisTradingFinancialStateStore implements TradingFinancialStateS
 
         // Trade time is a capital fact, independent of optional risk counters.
         // Commit every advancing partial fill with its position and checkpoint.
-        insertRiskIfAbsent(accountScope, null);
+        lockRiskState(accountScope, null);
         Instant now = Instant.now();
         if (mapper.recordTradeTime(accountScope, filledAt, now) != 1) {
             throw new IllegalStateException("Trading last-trade time update lost: " + accountScope);
@@ -267,48 +243,83 @@ public class MyBatisTradingFinancialStateStore implements TradingFinancialStateS
                 "sell".equals(normalizedSide) && zeroIfNull(position.getQuantity()).signum() == 0, realizedPnlDelta);
     }
 
-    private TradingPositionRow lockPosition(String accountScope, String instId) {
-        insertPositionIfAbsent(accountScope, instId, BigDecimal.ZERO, BigDecimal.ZERO);
-        TradingPositionRow row = mapper.lockPosition(accountScope, instId);
-        if (row == null) {
-            throw new IllegalStateException("Trading position cannot be locked: " + accountScope + "/" + instId);
+    private OrderFillLedgerRow lockFillLedger(long orderId, String side) {
+        OrderFillLedgerRow ledger = fillKeys.lookup(orderId, () -> mapper.lockFillLedger(orderId));
+        if (ledger == null) {
+            Instant now = Instant.now();
+            mapper.insertFillLedgerIfAbsent(new OrderFillLedgerRow()
+                    .setOrderId(orderId)
+                    .setSide(side)
+                    .setCumulativeFilledSize(BigDecimal.ZERO)
+                    .setAppliedPositionQuantity(BigDecimal.ZERO)
+                    .setAppliedQuoteCost(BigDecimal.ZERO)
+                    .setVersion(0)
+                    .setCreatedAt(now)
+                    .setUpdatedAt(now));
+            fillKeys.remember(orderId);
+            ledger = mapper.lockFillLedger(orderId);
         }
-        return row;
+        if (ledger == null) {
+            throw new IllegalStateException("Order fill ledger cannot be locked: " + orderId);
+        }
+        return ledger;
     }
 
-    private void insertPositionIfAbsent(
+    private TradingPositionRow lockPosition(String accountScope, String instId) {
+        return lockPosition(accountScope, instId, BigDecimal.ZERO, BigDecimal.ZERO);
+    }
+
+    private TradingPositionRow lockPosition(
             String accountScope,
             String instId,
             BigDecimal seedQuantity,
             BigDecimal seedAverageCost
     ) {
         var seed = TradingPositionState.seed(accountScope, instId, seedQuantity, seedAverageCost);
-        BigDecimal quantity = seed.getQuantity();
-        BigDecimal averageCost = seed.getAverageCost();
-        Instant now = Instant.now();
-        initializeOnce(java.util.List.of("position", accountScope, instId), () -> mapper.insertPositionIfAbsent(new TradingPositionRow()
-                .setAccountScope(accountScope)
-                .setInstId(instId)
-                .setPositionSide(NET_POSITION)
-                .setQuantity(quantity)
-                .setAverageCost(averageCost)
-                .setVersion(0)
-                .setCreatedAt(now)
-                .setUpdatedAt(now)), () -> mapper.lockPosition(accountScope, instId) != null);
+        var key = List.of(accountScope, instId);
+        TradingPositionRow row = positionKeys.lookup(key, () -> mapper.lockPosition(accountScope, instId));
+        if (row == null) {
+            Instant now = Instant.now();
+            mapper.insertPositionIfAbsent(new TradingPositionRow()
+                    .setAccountScope(accountScope)
+                    .setInstId(instId)
+                    .setPositionSide(NET_POSITION)
+                    .setQuantity(seed.getQuantity())
+                    .setAverageCost(seed.getAverageCost())
+                    .setVersion(0)
+                    .setCreatedAt(now)
+                    .setUpdatedAt(now));
+            positionKeys.remember(key);
+            row = mapper.lockPosition(accountScope, instId);
+        }
+        if (row == null) {
+            throw new IllegalStateException("Trading position cannot be locked: " + accountScope + "/" + instId);
+        }
+        return row;
     }
 
-    private void insertRiskIfAbsent(String accountScope, TradingRiskState seed) {
-        TradingRiskStateRow row = new TradingRiskStateRow()
-                .setAccountScope(accountScope)
-                .setVersion(0)
-                .setCreatedAt(Instant.now())
-                .setUpdatedAt(Instant.now());
-        copyRiskControlState(seed, row);
-        TradingRiskState safe = seed == null ? new TradingRiskState() : seed;
-        row.setConsecutiveReconciliationFailures(safe.getConsecutiveReconciliationFailures())
-                .setLastReconciliationAt(parseInstant(safe.getLastReconciliationAt()))
-                .setLastReconciliationError(safe.getLastReconciliationError());
-        initializeOnce(java.util.List.of("risk", accountScope), () -> mapper.insertRiskStateIfAbsent(row), () -> mapper.lockRiskState(accountScope) != null);
+    private TradingRiskStateRow lockRiskState(String accountScope, TradingRiskState seed) {
+        TradingRiskStateRow row = riskKeys.lookup(accountScope, () -> mapper.lockRiskState(accountScope));
+        if (row == null) {
+            TradingRiskState safe = seed == null ? new TradingRiskState() : seed;
+            Instant now = Instant.now();
+            TradingRiskStateRow initial = new TradingRiskStateRow()
+                    .setAccountScope(accountScope)
+                    .setVersion(0)
+                    .setCreatedAt(now)
+                    .setUpdatedAt(now)
+                    .setConsecutiveReconciliationFailures(safe.getConsecutiveReconciliationFailures())
+                    .setLastReconciliationAt(parseInstant(safe.getLastReconciliationAt()))
+                    .setLastReconciliationError(safe.getLastReconciliationError());
+            copyRiskControlState(safe, initial);
+            mapper.insertRiskStateIfAbsent(initial);
+            riskKeys.remember(accountScope);
+            row = mapper.lockRiskState(accountScope);
+        }
+        if (row == null) {
+            throw new IllegalStateException("Trading risk state cannot be locked: " + accountScope);
+        }
+        return row;
     }
 
     private void updatePosition(TradingPositionRow row) {
@@ -348,8 +359,7 @@ public class MyBatisTradingFinancialStateStore implements TradingFinancialStateS
         return toRiskState(row);
     }
 
-    private static void copyRiskControlState(TradingRiskState source, TradingRiskStateRow target) {
-        TradingRiskState safe = source == null ? new TradingRiskState() : source;
+    private static void copyRiskControlState(TradingRiskState safe, TradingRiskStateRow target) {
         target.setCurrentEquity(zeroIfNull(safe.getCurrentEquity()))
                 .setEquityHighWatermark(zeroIfNull(safe.getEquityHighWatermark()))
                 .setDayStartEquity(zeroIfNull(safe.getDayStartEquity()))
@@ -410,21 +420,5 @@ public class MyBatisTradingFinancialStateStore implements TradingFinancialStateS
 
     private static String formatInstant(Instant value) {
         return value == null ? null : value.toString();
-    }
-    /** Memoize only committed existence; values and transactional locks remain in MySQL. */
-    private void initializeOnce(Object key, Runnable insert, java.util.function.BooleanSupplier exists) {
-        if (initializedRows.get(key) != null) {
-            if (exists.getAsBoolean()) {
-                return;
-            }
-            // A restored or manually cleared database must not retain an old existence marker.
-            initializedRows.evictIfPresent(key);
-        }
-        insert.run();
-        // Eviction only repeats a safe insert; bound account and replay identities.
-        if (((java.util.Map<?, ?>) initializedRows.getNativeCache()).size() >= 1024) {
-            initializedRows.clear();
-        }
-        initializedRows.put(key, Boolean.TRUE);
     }
 }

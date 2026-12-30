@@ -1,9 +1,6 @@
 package com.trade.polymarket.infrastructure.persistence;
 
-import org.springframework.cache.Cache;
-import org.springframework.cache.concurrent.ConcurrentMapCache;
-import org.springframework.cache.transaction.TransactionAwareCacheDecorator;
-
+import com.trade.common.support.CommittedKeys;
 import com.trade.polymarket.port.PolymarketExecutionGuard;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
@@ -12,9 +9,7 @@ import org.springframework.transaction.annotation.Transactional;
 /** The current application configures one Polymarket account, guarded by one persistent primary row. */
 @Component
 public class MyBatisPolymarketExecutionGuard implements PolymarketExecutionGuard {
-    private final Cache initializedRows = new TransactionAwareCacheDecorator(
-            new ConcurrentMapCache("initialized-rows"));
-
+    private final CommittedKeys<String> initializedRows = new CommittedKeys<>();
     private final PolymarketExecutionGuardMapper mapper;
 
     public MyBatisPolymarketExecutionGuard(PolymarketExecutionGuardMapper mapper) {
@@ -25,7 +20,10 @@ public class MyBatisPolymarketExecutionGuard implements PolymarketExecutionGuard
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public boolean reserve(Long decisionId) {
         requireDecisionId(decisionId);
-        initializeOnce("primary", () -> mapper.insertIfAbsent(), () -> mapper.lockGuard() != null);
+        if (initializedRows.lookup("primary", mapper::lockGuard) == null) {
+            mapper.insertIfAbsent();
+            initializedRows.remember("primary");
+        }
         return mapper.reserve(decisionId) == 1;
     }
 
@@ -40,21 +38,5 @@ public class MyBatisPolymarketExecutionGuard implements PolymarketExecutionGuard
         if (decisionId == null || decisionId <= 0) {
             throw new IllegalArgumentException("A persisted positive Polymarket decision ID is required");
         }
-    }
-    /** Memoize only committed existence; values and transactional locks remain in MySQL. */
-    private void initializeOnce(Object key, Runnable insert, java.util.function.BooleanSupplier exists) {
-        if (initializedRows.get(key) != null) {
-            if (exists.getAsBoolean()) {
-                return;
-            }
-            // A restored or manually cleared database must not retain an old existence marker.
-            initializedRows.evictIfPresent(key);
-        }
-        insert.run();
-        // Eviction only repeats a safe insert; bound account and replay identities.
-        if (((java.util.Map<?, ?>) initializedRows.getNativeCache()).size() >= 1024) {
-            initializedRows.clear();
-        }
-        initializedRows.put(key, Boolean.TRUE);
     }
 }

@@ -1,10 +1,7 @@
 package com.trade.x.infrastructure.persistence;
 
-import org.springframework.cache.Cache;
-import org.springframework.cache.concurrent.ConcurrentMapCache;
-import org.springframework.cache.transaction.TransactionAwareCacheDecorator;
-
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.trade.common.support.CommittedKeys;
 import com.trade.x.port.XPostRepository;
 import com.trade.x.domain.model.XContentPolicy;
 import com.trade.x.domain.model.XPost;
@@ -22,9 +19,7 @@ import java.util.Optional;
 
 @Repository
 public class MyBatisXPostRepository implements XPostRepository {
-    private final Cache initializedRows = new TransactionAwareCacheDecorator(
-            new ConcurrentMapCache("initialized-rows"));
-
+    private final CommittedKeys<String> initializedRows = new CommittedKeys<>();
     private final XPostMapper mapper;
     private final ObjectMapper json = new ObjectMapper().findAndRegisterModules();
 
@@ -102,8 +97,11 @@ public class MyBatisXPostRepository implements XPostRepository {
 
     private void lock(String userId) {
         // All generation/publishing quota checks for an account run under the same row lock.
-        initializeOnce(userId, () -> mapper.ensureAccountGate(userId), () -> mapper.lockAccountGate(userId) != null);
-        mapper.lockAccountGate(userId);
+        if (initializedRows.lookup(userId, () -> mapper.lockAccountGate(userId)) == null) {
+            mapper.ensureAccountGate(userId);
+            initializedRows.remember(userId);
+            mapper.lockAccountGate(userId);
+        }
     }
 
     private XPostRow row(XPost post) {
@@ -135,20 +133,4 @@ public class MyBatisXPostRepository implements XPostRepository {
         return value == null ? null : Timestamp.from(value.truncatedTo(ChronoUnit.MICROS));
     }
     private static Instant instant(Timestamp value) { return value == null ? null : value.toInstant(); }
-    /** Memoize only committed existence; values and transactional locks remain in MySQL. */
-    private void initializeOnce(Object key, Runnable insert, java.util.function.BooleanSupplier exists) {
-        if (initializedRows.get(key) != null) {
-            if (exists.getAsBoolean()) {
-                return;
-            }
-            // A restored or manually cleared database must not retain an old existence marker.
-            initializedRows.evictIfPresent(key);
-        }
-        insert.run();
-        // Eviction only repeats a safe insert; bound account and replay identities.
-        if (((java.util.Map<?, ?>) initializedRows.getNativeCache()).size() >= 1024) {
-            initializedRows.clear();
-        }
-        initializedRows.put(key, Boolean.TRUE);
-    }
 }

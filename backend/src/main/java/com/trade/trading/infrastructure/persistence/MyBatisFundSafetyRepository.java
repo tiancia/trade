@@ -1,9 +1,6 @@
 package com.trade.trading.infrastructure.persistence;
 
-import org.springframework.cache.Cache;
-import org.springframework.cache.concurrent.ConcurrentMapCache;
-import org.springframework.cache.transaction.TransactionAwareCacheDecorator;
-
+import com.trade.common.support.CommittedKeys;
 import com.trade.trading.port.FundSafetyRepository;
 import com.trade.trading.domain.risk.FundSafetyState;
 import com.trade.trading.domain.risk.FundSafetyStatus;
@@ -17,9 +14,7 @@ import java.util.ConcurrentModificationException;
 
 @Component
 public class MyBatisFundSafetyRepository implements FundSafetyRepository {
-    private final Cache initializedRows = new TransactionAwareCacheDecorator(
-            new ConcurrentMapCache("initialized-rows"));
-
+    private final CommittedKeys<String> initializedRows = new CommittedKeys<>();
     private final FundSafetyMapper mapper;
 
     public MyBatisFundSafetyRepository(FundSafetyMapper mapper) {
@@ -29,19 +24,24 @@ public class MyBatisFundSafetyRepository implements FundSafetyRepository {
     @Override
     @Transactional
     public FundSafetyState getOrCreate(String accountScope) {
-        boolean liveScope = "live".equalsIgnoreCase(accountScope);
-        Instant now = Instant.now();
-        initializeOnce(accountScope, () -> mapper.insertIfAbsent(new FundSafetyStateRow()
-                .setAccountScope(accountScope)
-                .setStatus(liveScope ? FundSafetyStatus.HALTED : FundSafetyStatus.ACTIVE)
-                .setReason(liveScope
-                        ? "Initial LIVE safety state requires successful reconciliation and operator resume"
-                        : null)
-                .setSource(liveScope ? "bootstrap" : null)
-                .setHaltedAt(liveScope ? now : null)
-                .setUpdatedAt(now)
-                .setVersion(0)), () -> mapper.lock(accountScope) != null);
-        return required(accountScope);
+        FundSafetyStateRow row = initializedRows.lookup(accountScope, () -> mapper.lock(accountScope));
+        if (row == null) {
+            boolean liveScope = "live".equalsIgnoreCase(accountScope);
+            Instant now = Instant.now();
+            mapper.insertIfAbsent(new FundSafetyStateRow()
+                    .setAccountScope(accountScope)
+                    .setStatus(liveScope ? FundSafetyStatus.HALTED : FundSafetyStatus.ACTIVE)
+                    .setReason(liveScope
+                            ? "Initial LIVE safety state requires successful reconciliation and operator resume"
+                            : null)
+                    .setSource(liveScope ? "bootstrap" : null)
+                    .setHaltedAt(liveScope ? now : null)
+                    .setUpdatedAt(now)
+                    .setVersion(0));
+            initializedRows.remember(accountScope);
+            row = mapper.lock(accountScope);
+        }
+        return required(accountScope, row);
     }
 
     @Override
@@ -80,7 +80,10 @@ public class MyBatisFundSafetyRepository implements FundSafetyRepository {
     }
 
     private FundSafetyState required(String accountScope) {
-        FundSafetyStateRow row = mapper.lock(accountScope);
+        return required(accountScope, mapper.lock(accountScope));
+    }
+
+    private static FundSafetyState required(String accountScope, FundSafetyStateRow row) {
         if (row == null) {
             throw new IllegalStateException("Fund safety state not found: " + accountScope);
         }
@@ -110,22 +113,5 @@ public class MyBatisFundSafetyRepository implements FundSafetyRepository {
         recordRecovery.run();
         // A reconciliation already in flight cannot qualify this new stop revision for resume.
         mapper.invalidateReconciliation(accountScope, Instant.now());
-    }
-
-    /** Memoize only committed existence; values and transactional locks remain in MySQL. */
-    private void initializeOnce(Object key, Runnable insert, java.util.function.BooleanSupplier exists) {
-        if (initializedRows.get(key) != null) {
-            if (exists.getAsBoolean()) {
-                return;
-            }
-            // A restored or manually cleared database must not retain an old existence marker.
-            initializedRows.evictIfPresent(key);
-        }
-        insert.run();
-        // Eviction only repeats a safe insert; bound account and replay identities.
-        if (((java.util.Map<?, ?>) initializedRows.getNativeCache()).size() >= 1024) {
-            initializedRows.clear();
-        }
-        initializedRows.put(key, Boolean.TRUE);
     }
 }
