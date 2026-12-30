@@ -36,28 +36,28 @@ export default function App() {
   const [refreshing, setRefreshing] = useState(true);
   const [pending, setPending] = useState<string | null>(null);
   const [updatedAt, setUpdatedAt] = useState<number | null>(null);
-  const revision = useRef(0);
-  const busy = useRef(false);
   const readAbort = useRef<AbortController | null>(null);
   const writeAbort = useRef<AbortController | null>(null);
 
   const refresh = useCallback(async () => {
-    if (busy.current) return;
-    const current = ++revision.current;
-    readAbort.current?.abort();
+    // Polls run every 10 s but reads can take up to 15 s. Let the active read finish.
+    if (readAbort.current || writeAbort.current) return;
     const controller = new AbortController();
     readAbort.current = controller;
     setRefreshing(true);
     try {
       const data = await request<ModuleStatus[]>("/api/automation/modules", { signal: controller.signal });
-      if (current !== revision.current || controller.signal.aborted) return;
+      if (controller.signal.aborted) return;
       setModules(data); setConnected(true); setError(""); setUpdatedAt(Date.now());
     } catch (failure) {
-      if (current !== revision.current || controller.signal.aborted) return;
+      if (controller.signal.aborted) return;
       setConnected(false);
       setError(failure instanceof Error ? failure.message : "无法读取模块状态，请重试。");
     } finally {
-      if (current === revision.current) setRefreshing(false);
+      if (readAbort.current === controller) {
+        readAbort.current = null;
+        setRefreshing(false);
+      }
     }
   }, []);
 
@@ -65,14 +65,16 @@ export default function App() {
     const initial = window.setTimeout(() => void refresh(), 0);
     const timer = window.setInterval(() => { if (!document.hidden) void refresh(); }, 10000);
     return () => {
-      window.clearTimeout(initial); window.clearInterval(timer); revision.current += 1;
+      window.clearTimeout(initial); window.clearInterval(timer);
       readAbort.current?.abort(); writeAbort.current?.abort();
+      readAbort.current = null; writeAbort.current = null;
     };
   }, [refresh]);
 
   async function toggle(module: ModuleStatus, enabled = !(module.savedEnabled ?? (module.enabled && module.task.running))) {
-    if (busy.current || !connected) return;
-    busy.current = true; ++revision.current; readAbort.current?.abort();
+    if (writeAbort.current || !connected) return;
+    readAbort.current?.abort();
+    readAbort.current = null;
     const controller = new AbortController();
     writeAbort.current = controller;
     setPending(module.id); setRefreshing(false); setMessage(""); setError("");
@@ -88,8 +90,11 @@ export default function App() {
       setMessage(`操作未确认：${failure instanceof Error ? failure.message : "请刷新后检查实际状态。"}`);
       setConnected(false);
     } finally {
-      busy.current = false;
-      if (!controller.signal.aborted) { setPending(null); void refresh(); }
+      if (writeAbort.current === controller) {
+        writeAbort.current = null;
+        setPending(null);
+        void refresh();
+      }
     }
   }
 

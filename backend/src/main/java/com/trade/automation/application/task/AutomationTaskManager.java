@@ -21,10 +21,11 @@ import org.springframework.stereotype.Component;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ScheduledFuture;
@@ -74,12 +75,14 @@ public class AutomationTaskManager implements DisposableBean {
     }
 
     public List<AutomationTaskStatus> statuses() {
-        synchronized (this) {
-            return tasks.values().stream()
-                    .sorted(Comparator.comparing(task -> task.definition.id()))
-                    .map(ManagedTask::status)
-                    .toList();
-        }
+        return registeredTasks().stream()
+                .sorted(Comparator.comparing(task -> task.definition.id()))
+                .map(ManagedTask::status)
+                .toList();
+    }
+
+    private synchronized List<ManagedTask> registeredTasks() {
+        return List.copyOf(tasks.values());
     }
 
     public AutomationTaskStatus status(String taskId) {
@@ -99,30 +102,20 @@ public class AutomationTaskManager implements DisposableBean {
     }
 
     public void overrideAutoStart(String taskId, boolean enabled) {
-        task(taskId).autoStartOverride = enabled;
+        task(taskId).autoStart = enabled;
     }
 
     @EventListener(ApplicationReadyEvent.class)
     public void startAutoTasks() {
-        List<ManagedTask> snapshot;
-        synchronized (this) {
-            snapshot = new ArrayList<>(tasks.values());
-        }
-        for (ManagedTask task : snapshot) {
-            if (task.shouldAutoStart()) {
-                task.start();
-            }
+        for (ManagedTask task : registeredTasks()) {
+            task.startIfEnabled();
         }
     }
 
     @Override
     public void destroy() {
-        List<ManagedTask> snapshot;
-        synchronized (this) {
-            snapshot = new ArrayList<>(tasks.values());
-        }
         RuntimeException failure = null;
-        for (ManagedTask task : snapshot) {
+        for (ManagedTask task : registeredTasks()) {
             try {
                 task.stop();
             } catch (RuntimeException cleanupFailure) {
@@ -146,15 +139,11 @@ public class AutomationTaskManager implements DisposableBean {
         if (value == null || value.isBlank()) {
             throw new IllegalArgumentException("Automation task id must not be blank");
         }
-        return value.trim().toLowerCase();
+        return value.trim().toLowerCase(Locale.ROOT);
     }
 
     private final class ManagedTask {
-        private volatile Boolean autoStartOverride;
-
-        private boolean shouldAutoStart() {
-            return autoStartOverride != null ? autoStartOverride : definition.autoStart();
-        }
+        private volatile boolean autoStart;
         private final AutomationTaskDefinition definition;
         private final TaskScheduler taskScheduler;
         private final AtomicBoolean running = new AtomicBoolean(false);
@@ -162,14 +151,23 @@ public class AutomationTaskManager implements DisposableBean {
         // Shared across loops in one task so a slow loop cannot overlap with
         // another loop that touches the same external account or local state.
         private final ReentrantLock executionLock = new ReentrantLock();
-        private final Map<String, ManagedLoop> loops = new LinkedHashMap<>();
+        private final List<ManagedLoop> loops;
 
         private ManagedTask(AutomationTaskDefinition definition) {
             this.definition = definition;
+            this.autoStart = definition.autoStart();
             this.taskScheduler = "trading".equals(normalize(definition.id())) ? tradingScheduler : scheduler;
-            for (AutomationLoopDefinition loop : definition.loops()) {
-                loops.put(loop.id(), new ManagedLoop(loop));
+            var loopIds = new HashSet<String>();
+            for (var loop : definition.loops()) {
+                if (!loopIds.add(loop.id())) {
+                    throw new IllegalArgumentException("Duplicate loop in task " + definition.id() + ": " + loop.id());
+                }
             }
+            this.loops = definition.loops().stream().map(ManagedLoop::new).toList();
+        }
+
+        private synchronized void startIfEnabled() {
+            if (autoStart) start();
         }
 
         private synchronized void start() {
@@ -181,7 +179,7 @@ public class AutomationTaskManager implements DisposableBean {
                 if (definition.onStart() != null) {
                     definition.onStart().run();
                 }
-                for (ManagedLoop loop : loops.values()) {
+                for (ManagedLoop loop : loops) {
                     loop.schedule(loop.definition.initialDelay(), startedGeneration);
                 }
                 log.info("Automation task started: id={}", definition.id());
@@ -213,7 +211,7 @@ public class AutomationTaskManager implements DisposableBean {
         }
 
         private void cancelLoops() {
-            for (ManagedLoop loop : loops.values()) {
+            for (ManagedLoop loop : loops) {
                 loop.cancel();
             }
         }
@@ -227,8 +225,8 @@ public class AutomationTaskManager implements DisposableBean {
                     definition.id(),
                     definition.name(),
                     running.get(),
-                    shouldAutoStart(),
-                    loops.values().stream().map(ManagedLoop::status).toList()
+                    autoStart,
+                    loops.stream().map(ManagedLoop::status).toList()
             );
         }
 

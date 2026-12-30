@@ -84,6 +84,14 @@ class AutomationTaskManagerTest {
     }
 
     @Test
+    void registrationRejectsDuplicateLoopIdsInsteadOfDroppingAnAction() {
+        var loop = new AutomationLoopDefinition("review", Duration.ZERO, Duration.ofMinutes(1), () -> {});
+        var duplicate = new AutomationTaskDefinition("sample", "Sample", true, null, null, List.of(loop, loop));
+        assertThrows(IllegalArgumentException.class, () -> manager.register(duplicate));
+        assertTrue(manager.statuses().isEmpty());
+    }
+
+    @Test
     void unknownTaskCannotBeControlled() {
         assertThrows(IllegalArgumentException.class, () -> manager.start("missing"));
         assertThrows(IllegalArgumentException.class, () -> manager.stop("missing"));

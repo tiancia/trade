@@ -59,7 +59,8 @@ public class ModuleControlService {
     private void apply(ModuleControl control, boolean enabled, boolean updateTask) {
         String id = control.id();
         try {
-            if (enabled) control.validateEnable().run();
+            // Operator changes were already validated before save. Restored choices may be stale.
+            if (enabled && !updateTask) control.validateEnable().run();
             control.changeEnabled().accept(enabled);
             tasks.overrideAutoStart(id, enabled);
             if (updateTask) {

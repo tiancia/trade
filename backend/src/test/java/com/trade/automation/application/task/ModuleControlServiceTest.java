@@ -40,6 +40,19 @@ class ModuleControlServiceTest {
         assertFalse(enabled.get()); assertFalse(tasks.status("polymarket").running());
     }
 
+    @Test void anOperatorChangeValidatesOnceBeforePersistenceAndNotAgainAfterCommit() {
+        tasks.register(new AutomationTaskDefinition("polymarket", "Polymarket", false, null, null, List.of()));
+        Runnable validate = mock(Runnable.class);
+        var checked = new ModuleControl("polymarket", "Polymarket", "Generate", enabled::get, enabled::set,
+                validate, List::of);
+        var service = new ModuleControlService(tasks, store, List.of(checked));
+        assertTrue(service.setEnabled("polymarket", true).task().running());
+        var sequence = inOrder(validate, store);
+        sequence.verify(validate).run();
+        sequence.verify(store).save("polymarket", true);
+        sequence.verifyNoMoreInteractions();
+    }
+
     @Test void savedOnRestoresDisabledModuleBeforeAutoStart() {
         var service = service(false, () -> assertTrue(enabled.get()));
         when(store.findAll()).thenReturn(List.of(new ModuleSwitch("polymarket", true)));
