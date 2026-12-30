@@ -24,43 +24,6 @@
         ORDER BY ts ASC
     </select>
 
-    <insert id="upsert" parameterType="com.trade.trading.infrastructure.persistence.OkxCandleCacheRow">
-        INSERT INTO okx_candle_cache (
-            inst_id,
-            bar,
-            ts,
-            open,
-            high,
-            low,
-            close,
-            vol,
-            vol_ccy,
-            vol_ccy_quote,
-            confirm
-        ) VALUES (
-            #{instId},
-            #{bar},
-            #{ts},
-            #{open},
-            #{high},
-            #{low},
-            #{close},
-            #{vol},
-            #{volCcy},
-            #{volCcyQuote},
-            #{confirm}
-        )
-        ON DUPLICATE KEY UPDATE
-            open = VALUES(open),
-            high = VALUES(high),
-            low = VALUES(low),
-            close = VALUES(close),
-            vol = VALUES(vol),
-            vol_ccy = VALUES(vol_ccy),
-            vol_ccy_quote = VALUES(vol_ccy_quote),
-            confirm = VALUES(confirm)
-    </insert>
-
     <select id="findExistingTimestamps" resultType="java.lang.Long">
         SELECT ts
         FROM okx_candle_cache
@@ -71,6 +34,14 @@
             #{ts}
         </foreach>
     </select>
+
+    <sql id="batchConfirmation">
+        CASE ts
+        <foreach collection="rows" item="row">
+            WHEN #{row.ts} THEN #{row.confirm}
+        </foreach>
+        END
+    </sql>
 
     <update id="updateBatch">
         UPDATE okx_candle_cache
@@ -109,18 +80,20 @@
                 WHEN #{row.ts} THEN #{row.volCcyQuote}
             </foreach>
             END,
-            confirm = CASE ts
-            <foreach collection="rows" item="row">
-                WHEN #{row.ts} THEN #{row.confirm}
-            </foreach>
-            END
+            confirm = <include refid="batchConfirmation"/>
         WHERE inst_id = #{instId}
           AND bar = #{bar}
+          AND (confirm IS NULL OR confirm != '1' OR <include refid="batchConfirmation"/> = '1')
           AND ts IN
         <foreach collection="rows" item="row" open="(" separator="," close=")">
             #{row.ts}
         </foreach>
     </update>
+
+    <!-- A concurrent first insert can have already committed the close. -->
+    <sql id="keepClosed">
+        confirm = '1' AND COALESCE(VALUES(confirm), '0') != '1'
+    </sql>
 
     <insert id="upsertBatch">
         INSERT INTO okx_candle_cache (
@@ -152,13 +125,13 @@
             )
         </foreach>
         ON DUPLICATE KEY UPDATE
-            open = VALUES(open),
-            high = VALUES(high),
-            low = VALUES(low),
-            close = VALUES(close),
-            vol = VALUES(vol),
-            vol_ccy = VALUES(vol_ccy),
-            vol_ccy_quote = VALUES(vol_ccy_quote),
-            confirm = VALUES(confirm)
+            open = CASE WHEN <include refid="keepClosed"/> THEN open ELSE VALUES(open) END,
+            high = CASE WHEN <include refid="keepClosed"/> THEN high ELSE VALUES(high) END,
+            low = CASE WHEN <include refid="keepClosed"/> THEN low ELSE VALUES(low) END,
+            close = CASE WHEN <include refid="keepClosed"/> THEN close ELSE VALUES(close) END,
+            vol = CASE WHEN <include refid="keepClosed"/> THEN vol ELSE VALUES(vol) END,
+            vol_ccy = CASE WHEN <include refid="keepClosed"/> THEN vol_ccy ELSE VALUES(vol_ccy) END,
+            vol_ccy_quote = CASE WHEN <include refid="keepClosed"/> THEN vol_ccy_quote ELSE VALUES(vol_ccy_quote) END,
+            confirm = CASE WHEN <include refid="keepClosed"/> THEN confirm ELSE VALUES(confirm) END
     </insert>
 </mapper>

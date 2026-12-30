@@ -4,6 +4,8 @@ import com.trade.client.okx.OkxApi;
 import com.trade.client.okx.dto.CandleResp;
 import com.trade.client.okx.dto.CandlesReq;
 import com.trade.client.okx.dto.OkxResponse;
+import com.trade.trading.application.event.CandleBatchPayload;
+import com.trade.trading.application.event.TradingEvent;
 import com.trade.trading.port.TradingEventPublisher;
 import com.trade.trading.infrastructure.persistence.OkxCandleCacheMapper;
 import com.trade.trading.infrastructure.persistence.OkxCandleCacheRow;
@@ -20,9 +22,45 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class HistoricalCandleServiceTest {
+
+    @Test
+    void anUnconfirmedHistoryResponseDoesNotReplaceAConfirmedCachedClose() {
+        var api = mock(OkxApi.class);
+        var mapper = mock(OkxCandleCacheMapper.class);
+        var forming = descendingCandles(10, 10).getFirst();
+        forming.setConfirm("0");
+        when(api.getHistoryCandles(any())).thenReturn(OkxResponse.success(List.of(forming)));
+        var closed = new OkxCandleCacheRow().setTs(10L).setClose(java.math.BigDecimal.valueOf(105)).setConfirm("1");
+        when(mapper.findRange("BTC-USDT", "1m", 1L, 20L)).thenReturn(List.of(closed));
+        var publisher = mock(TradingEventPublisher.class);
+        var service = new HistoricalCandleService(api, mapper, publisher);
+
+        var candles = service.historyCandles("BTC-USDT", "1m", Instant.ofEpochMilli(1), Instant.ofEpochMilli(20));
+        assertEquals("1", candles.getFirst().getConfirm());
+        assertEquals("105", candles.getFirst().getClose());
+        verifyNoInteractions(publisher);
+    }
+
+    @Test
+    void formingHistoryStaysAvailableToTheCallerWithoutEnteringTheSharedCaches() {
+        var api = mock(OkxApi.class);
+        var mapper = mock(OkxCandleCacheMapper.class);
+        var publisher = mock(TradingEventPublisher.class);
+        var page = descendingCandles(11, 10);
+        page.getFirst().setConfirm("0");
+        when(api.getHistoryCandles(any())).thenReturn(OkxResponse.success(page));
+        var service = new HistoricalCandleService(api, mapper, publisher);
+
+        var candles = service.historyCandles("BTC-USDT", "1m", Instant.ofEpochMilli(1), Instant.ofEpochMilli(20));
+        assertEquals(List.of(page.getLast(), page.getFirst()), candles);
+        var batch = ArgumentCaptor.forClass(TradingEvent.class);
+        verify(publisher).publish(batch.capture());
+        assertEquals(List.of(page.getLast()), ((CandleBatchPayload) batch.getValue().payload()).candles());
+    }
 
     @Test
     void paginatesBackwardsAndReturnsChronologicalDeduplicatedCandles() {

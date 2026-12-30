@@ -3,12 +3,28 @@ package com.trade.trading.application.market;
 import com.trade.client.okx.dto.CandleResp;
 
 import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /** Distinguishes a retained candle history from a current market observation. */
 public final class CandleFreshness {
     private CandleFreshness() {
+    }
+
+    /** For the same open time, accept corrections but never reopen a confirmed bar. */
+    public static CandleResp preferLatest(CandleResp current, CandleResp incoming) {
+        return "1".equals(current.getConfirm()) && !"1".equals(incoming.getConfirm()) ? current : incoming;
+    }
+
+    public static Map<Long, CandleResp> byTimestamp(List<CandleResp> candles) {
+        var unique = new LinkedHashMap<Long, CandleResp>();
+        for (var candle : candles) {
+            long time = timestampMillis(candle);
+            if (time > 0) unique.merge(time, candle, CandleFreshness::preferLatest);
+        }
+        return unique;
     }
 
     public static boolean isCurrent(List<CandleResp> candles, String bar, Instant now) {

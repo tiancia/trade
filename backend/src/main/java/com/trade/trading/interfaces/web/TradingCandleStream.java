@@ -3,6 +3,7 @@ package com.trade.trading.interfaces.web;
 import com.trade.trading.application.event.CandleBatchPayload;
 import com.trade.trading.application.event.TradingEvent;
 import com.trade.trading.application.event.TradingEventHandlingResult;
+import com.trade.trading.application.event.TradingEventSource;
 import com.trade.trading.application.event.TradingEventType;
 import com.trade.trading.application.market.CandleSeries;
 import com.trade.trading.port.TradingEventHandler;
@@ -90,6 +91,8 @@ public class TradingCandleStream implements TradingEventHandler, DisposableBean 
     public boolean supports(TradingEvent event) {
         return event != null
                 && event.type() == TradingEventType.CANDLE_BATCH
+                // A history fetch has a new receivedAt but is not a live price observation.
+                && event.source() != TradingEventSource.OKX_REST_HISTORY
                 && event.payload() instanceof CandleBatchPayload;
     }
 

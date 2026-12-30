@@ -97,6 +97,20 @@ class OkxMarketDataWebSocketFeedTest {
     }
 
     @Test
+    void delayedFormingCandleCannotReopenOrRepublishAConfirmedBar() {
+        Fixture fixture = new Fixture();
+        fixture.feed.start();
+        long current = currentTimestamp(fixture.clock.instant(), "1m");
+        var stale = candle(current - 60_000, "99");
+        stale.setConfirm("0");
+        fixture.feed.handleCandleData(event(List.of(candle(current - 60_000, "101"), candle(current, "102"))));
+        fixture.feed.handleCandleData(event(List.of(stale)));
+        assertEquals("101", fixture.feed.recentCandles("1m", 2).getLast().getClose());
+        assertEquals(1, fixture.publisher.events.size());
+        fixture.feed.stop();
+    }
+
+    @Test
     void eachPeriodExpiresIndependentlyAfterNoUpdates() {
         Fixture fixture = new Fixture();
         fixture.feed.start();

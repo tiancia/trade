@@ -7,6 +7,7 @@ import com.trade.client.okx.dto.CandlesReq;
 import com.trade.common.support.TradingMath;
 import com.trade.trading.application.event.TradingEvent;
 import com.trade.trading.application.event.TradingEventSource;
+import com.trade.trading.application.market.CandleFreshness;
 import com.trade.trading.port.TradingEventPublisher;
 import com.trade.trading.port.HistoricalCandleSource;
 import com.trade.trading.infrastructure.persistence.OkxCandleCacheMapper;
@@ -17,10 +18,10 @@ import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
 import java.time.Instant;
-import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
 
@@ -64,21 +65,17 @@ public class HistoricalCandleService implements HistoricalCandleSource {
 
         // Persistence is intentionally asynchronous. Merge the fresh response
         // with the existing cache so callers retain read-after-fetch behavior.
-        Map<Long, CandleResp> merged = new LinkedHashMap<>();
+        var merged = new TreeMap<Long, CandleResp>();
         candleCacheMapper.findRange(instId, bar, fromTs, toTs).stream()
-                .map(HistoricalCandleService::toCandle)
-                .forEach(candle -> merged.put(ts(candle), candle));
-        merged.putAll(fetched);
-        List<CandleResp> result = merged.values().stream()
-                .filter(candle -> inRange(ts(candle), fromTs, toTs))
-                .sorted(Comparator.comparingLong(HistoricalCandleService::ts))
-                .toList();
-        if (result.size() > safeMaxCandles) {
+                .filter(row -> inRange(row.getTs(), fromTs, toTs))
+                .forEach(row -> merged.put(row.getTs(), toCandle(row)));
+        fetched.forEach((ts, candle) -> merged.merge(ts, candle, CandleFreshness::preferLatest));
+        if (merged.size() > safeMaxCandles) {
             throw new IllegalArgumentException(
                     "History range contains more than maxCandles=" + safeMaxCandles
             );
         }
-        return result;
+        return List.copyOf(merged.values());
     }
 
     private Map<Long, CandleResp> fetchPages(
@@ -112,9 +109,9 @@ public class HistoricalCandleService implements HistoricalCandleSource {
 
                 long oldest = Long.MAX_VALUE;
                 for (CandleResp candle : page) {
-                    long timestamp = ts(candle);
+                    long timestamp = CandleFreshness.timestampMillis(candle);
                     if (inRange(timestamp, fromTs, toTs)) {
-                        fetched.put(timestamp, candle);
+                        fetched.merge(timestamp, candle, CandleFreshness::preferLatest);
                     }
                     if (timestamp > 0 && timestamp < oldest) {
                         oldest = timestamp;
@@ -133,13 +130,17 @@ public class HistoricalCandleService implements HistoricalCandleSource {
     }
 
     private void publishPage(String instId, String bar, List<CandleResp> page) {
+        // A forming historical sample is usable for this run only. Queuing it
+        // could overwrite a later live observation before the cache is read.
+        var closed = page.stream().filter(candle -> candle != null && "1".equals(candle.getConfirm())).toList();
+        if (closed.isEmpty()) return;
         try {
             eventPublisher.publish(TradingEvent.candleBatch(
                     instId,
                     TradingEventSource.OKX_REST_HISTORY,
                     null,
                     bar,
-                    page
+                    closed
             ));
         } catch (RuntimeException e) {
             // The fresh response remains valid input for this backtest even if
@@ -174,17 +175,6 @@ public class HistoricalCandleService implements HistoricalCandleSource {
         candle.setVolCcyQuote(volumeText(row.getVolCcyQuote()));
         candle.setConfirm(row.getConfirm());
         return candle;
-    }
-
-    private static long ts(CandleResp candle) {
-        if (candle == null || candle.getTs() == null || candle.getTs().isBlank()) {
-            return 0L;
-        }
-        try {
-            return Long.parseLong(candle.getTs());
-        } catch (NumberFormatException e) {
-            return 0L;
-        }
     }
 
     private static String volumeText(BigDecimal volume) {

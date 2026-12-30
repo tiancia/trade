@@ -41,6 +41,46 @@ import static org.mockito.Mockito.when;
 /** Executes the module's real DDL and mapper SQL offline, preserving business uniqueness and references. */
 class TradingAutoIncrementSchemaTest {
     @Test
+    void confirmedCandlesSurviveLateBatchUpdatesAndConcurrentInsertFallbacks() throws Exception {
+        try (var session = candleFactory(initializedDataSource()).openSession(true)) {
+            var mapper = session.getMapper(OkxCandleCacheMapper.class);
+            long t = 1710000000000L;
+            mapper.upsertBatch(List.of(candle(t, "100", "1"), candle(t + 60000, "101", "0")));
+            mapper.updateBatch("BTC-USDT", "1m", List.of(
+                    candle(t, "90", "0"), candle(t + 60000, "102", "1")));
+            var updated = mapper.findRange("BTC-USDT", "1m", t, t + 60000);
+            assertEquals(0, new BigDecimal("100").compareTo(updated.getFirst().getClose()));
+            assertEquals("1", updated.getFirst().getConfirm());
+            assertEquals(0, new BigDecimal("102").compareTo(updated.getLast().getClose()));
+
+            // A second writer could have inserted either timestamp since the existence check.
+            mapper.upsertBatch(List.of(candle(t, "91", null), candle(t + 60000, "103", "1")));
+            mapper.upsert(candle(t + 60000, "92", "0"));
+            var replayed = mapper.findRange("BTC-USDT", "1m", t, t + 60000);
+            assertEquals(0, new BigDecimal("100").compareTo(replayed.getFirst().getClose()));
+            assertEquals(0, new BigDecimal("103").compareTo(replayed.getLast().getClose()));
+            assertEquals("1", replayed.getLast().getConfirm());
+        }
+    }
+
+    @Test
+    void aFormingCandleCannotDisplaceAConfirmedCloseWithinTheSameBatch() throws Exception {
+        try (var session = candleFactory(initializedDataSource()).openSession(true)) {
+            var mapper = session.getMapper(OkxCandleCacheMapper.class);
+            var store = new MyBatisOkxMarketDataStore(mock(OkxMarketSnapshotMapper.class), mapper, new TradingProperties());
+            long t = 1710000000000L;
+            var closed = confirmedCandle(Instant.ofEpochMilli(t), "100", "12");
+            assertEquals(OkxMarketDataStore.SaveResult.SAVED,
+                    store.saveCandlesWithResult("BTC-USDT", "1m", List.of(closed, observation(t, "90"))));
+
+            var saved = mapper.findRange("BTC-USDT", "1m", t, t).getFirst();
+            assertEquals("1", saved.getConfirm());
+            assertEquals(0, new BigDecimal("100").compareTo(saved.getClose()));
+            assertEquals(0, new BigDecimal("12").compareTo(saved.getVol()));
+        }
+    }
+
+    @Test
     void candleUpsertsKeepOneGeneratedIdPerInstrumentBarAndTimestamp() throws Exception {
         var dataSource = initializedDataSource();
         try (var connection = dataSource.getConnection()) {

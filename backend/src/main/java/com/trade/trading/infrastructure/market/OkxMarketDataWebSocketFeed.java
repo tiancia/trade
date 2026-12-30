@@ -120,7 +120,7 @@ public class OkxMarketDataWebSocketFeed implements TradingMarketFeed, Disposable
             return List.of();
         }
         List<CandleResp> candles = candlesByBar.getOrDefault(bar, Map.of()).values().stream()
-                .sorted(Comparator.comparing(OkxMarketDataWebSocketFeed::candleTimestamp).reversed())
+                .sorted(Comparator.comparingLong(CandleFreshness::timestampMillis).reversed())
                 .limit(limit)
                 .toList();
         return CandleFreshness.isCurrent(candles, bar, clock.instant()) ? candles : List.of();
@@ -164,18 +164,18 @@ public class OkxMarketDataWebSocketFeed implements TradingMarketFeed, Disposable
             return;
         }
 
-        List<CandleResp> updates = event.getData().stream()
-                .filter(candle -> candleTimestamp(candle) > 0L
-                        && candleTimestamp(candle) <= clock.millis()
-                        && positivePrice(candle.getClose()))
-                .toList();
-        if (updates.isEmpty()) {
-            return;
+        var candles = candlesByBar.computeIfAbsent(bar, ignored -> new LinkedHashMap<>());
+        var accepted = new LinkedHashMap<String, CandleResp>();
+        long now = clock.millis();
+        for (var candle : event.getData()) {
+            long timestamp = CandleFreshness.timestampMillis(candle);
+            if (timestamp <= 0 || timestamp > now || !positivePrice(candle.getClose())) continue;
+            if (candles.merge(candle.getTs(), candle, CandleFreshness::preferLatest) == candle) {
+                accepted.put(candle.getTs(), candle);
+            }
         }
-        Map<String, CandleResp> candles = candlesByBar.computeIfAbsent(bar, ignored -> new LinkedHashMap<>());
-        for (CandleResp candle : updates) {
-            candles.put(candle.getTs(), candle);
-        }
+        if (accepted.isEmpty()) return;
+        var updates = List.copyOf(accepted.values());
         trimCandleCache(candles);
         if (CandleFreshness.isCurrent(updates, bar, clock.instant())) {
             latestCandleAtByBar.put(bar, clock.instant());
@@ -282,15 +282,11 @@ public class OkxMarketDataWebSocketFeed implements TradingMarketFeed, Disposable
             return;
         }
         List<String> keysToKeep = candles.values().stream()
-                .sorted(Comparator.comparing(OkxMarketDataWebSocketFeed::candleTimestamp).reversed())
+                .sorted(Comparator.comparingLong(CandleFreshness::timestampMillis).reversed())
                 .limit(maxSize)
                 .map(CandleResp::getTs)
                 .toList();
         candles.keySet().retainAll(keysToKeep);
-    }
-
-    private static long candleTimestamp(CandleResp candle) {
-        return candle == null ? 0L : timestamp(candle.getTs());
     }
 
     private static long timestamp(String value) {

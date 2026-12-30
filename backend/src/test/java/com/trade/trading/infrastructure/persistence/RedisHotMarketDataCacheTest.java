@@ -99,9 +99,11 @@ class RedisHotMarketDataCacheTest {
         when(zSetOperations.size("test:market:candles:BTC-USDT:1m")).thenReturn(2L);
         CandleResp older = candle("1710000000000", "49000");
         CandleResp newer = candle("1710000060000", "50000");
+        CandleResp delayed = candle("1710000060000", "48000");
+        delayed.setConfirm("0");
 
         assertEquals(HotMarketDataCache.CacheWriteResult.CACHED,
-                cache.putCandles("BTC-USDT", "1M", List.of(older, newer)));
+                cache.putCandles("BTC-USDT", "1M", List.of(older, newer, delayed)));
 
         ArgumentCaptor<String> members = ArgumentCaptor.forClass(String.class);
         verify(zSetOperations).add(eq("test:market:candles:BTC-USDT:1m"), members.capture(),
@@ -125,6 +127,7 @@ class RedisHotMarketDataCacheTest {
         assertEquals(List.of("1710000060000", "1710000000000"),
                 cached.stream().map(CandleResp::getTs).toList());
         assertEquals("50000", cached.getFirst().getClose());
+        assertEquals("1", cached.getFirst().getConfirm());
     }
 
     @Test

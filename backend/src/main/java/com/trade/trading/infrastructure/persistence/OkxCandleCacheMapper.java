@@ -14,7 +14,9 @@ public interface OkxCandleCacheMapper {
             @Param("toTs") long toTs
     );
 
-    void upsert(OkxCandleCacheRow row);
+    default void upsert(OkxCandleCacheRow row) {
+        upsertBatch(List.of(row));
+    }
 
     List<Long> findExistingTimestamps(
             @Param("instId") String instId,

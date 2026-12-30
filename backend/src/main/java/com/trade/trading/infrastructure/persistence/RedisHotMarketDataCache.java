@@ -109,15 +109,15 @@ public class RedisHotMarketDataCache implements HotMarketDataCache {
         long newestWritten = 0L;
         try {
             ZSetOperations<String, String> values = redisTemplate.opsForZSet();
-            for (CandleResp candle : candles) {
-                Long timestamp = timestamp(candle);
-                if (timestamp == null || timestamp <= 0 || timestamp > clock.millis()) {
+            long now = clock.millis();
+            for (var entry : CandleFreshness.byTimestamp(candles).entrySet()) {
+                long timestamp = entry.getKey();
+                if (timestamp > now) {
                     continue;
                 }
-                String json = objectMapper.writeValueAsString(toArray(candle));
-                double score = timestamp.doubleValue();
-                values.removeRangeByScore(key, score, score);
-                values.add(key, json, score);
+                String json = objectMapper.writeValueAsString(toArray(entry.getValue()));
+                values.removeRangeByScore(key, timestamp, timestamp);
+                values.add(key, json, timestamp);
                 cached++;
                 newestWritten = Math.max(newestWritten, timestamp);
             }
@@ -326,17 +326,6 @@ public class RedisHotMarketDataCache implements HotMarketDataCache {
 
     private static Duration positiveDuration(long millis) {
         return Duration.ofMillis(Math.max(millis, 1L));
-    }
-
-    private static Long timestamp(CandleResp candle) {
-        if (candle == null || candle.getTs() == null || candle.getTs().isBlank()) {
-            return null;
-        }
-        try {
-            return Long.parseLong(candle.getTs());
-        } catch (NumberFormatException e) {
-            return null;
-        }
     }
 
     private static List<String> toArray(CandleResp candle) {

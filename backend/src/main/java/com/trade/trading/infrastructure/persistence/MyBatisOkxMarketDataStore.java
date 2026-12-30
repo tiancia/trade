@@ -7,17 +7,16 @@ import com.trade.client.okx.dto.CandleResp;
 import com.trade.client.okx.dto.OrderBookResp;
 import com.trade.client.okx.dto.TickerResp;
 import com.trade.common.support.TradingMath;
-import com.trade.trading.port.OkxMarketDataStore;
+import com.trade.trading.application.market.CandleFreshness;
 import com.trade.trading.infrastructure.config.TradingProperties;
+import com.trade.trading.port.OkxMarketDataStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 
 /** MyBatis-backed, best-effort persistence for public OKX market data. */
@@ -87,25 +86,19 @@ public class MyBatisOkxMarketDataStore implements OkxMarketDataStore {
             return SaveResult.SKIPPED;
         }
 
-        Map<Long, OkxCandleCacheRow> rowsByTimestamp = new LinkedHashMap<>();
-        for (CandleResp candle : candles) {
-            OkxCandleCacheRow row = toCandleRow(instId, bar, candle);
-            if (row.getTs() != null && row.getTs() > 0) {
-                rowsByTimestamp.put(row.getTs(), row);
-            }
-        }
-        List<OkxCandleCacheRow> rows = List.copyOf(rowsByTimestamp.values());
-        if (rows.isEmpty()) {
+        var unique = CandleFreshness.byTimestamp(candles);
+        if (unique.isEmpty()) {
             return SaveResult.SKIPPED;
         }
 
         try {
-            Set<Long> existingTimestamps = new HashSet<>(candleMapper.findExistingTimestamps(
-                    instId, bar, List.copyOf(rowsByTimestamp.keySet())));
-            List<OkxCandleCacheRow> existingRows = rows.stream()
-                    .filter(row -> existingTimestamps.contains(row.getTs())).toList();
-            List<OkxCandleCacheRow> newRows = rows.stream()
-                    .filter(row -> !existingTimestamps.contains(row.getTs())).toList();
+            var existing = new HashSet<>(candleMapper.findExistingTimestamps(instId, bar, List.copyOf(unique.keySet())));
+            var existingRows = new ArrayList<OkxCandleCacheRow>();
+            var newRows = new ArrayList<OkxCandleCacheRow>();
+            unique.forEach((timestamp, candle) -> {
+                var batch = existing.contains(timestamp) ? existingRows : newRows;
+                batch.add(toCandleRow(instId, bar, timestamp, candle));
+            });
             if (!existingRows.isEmpty()) {
                 candleMapper.updateBatch(instId, bar, existingRows);
             }
@@ -116,7 +109,7 @@ public class MyBatisOkxMarketDataStore implements OkxMarketDataStore {
             return SaveResult.SAVED;
         } catch (Exception e) {
             log.warn("Persist OKX candles failed: instId={}, bar={}, count={}, error={}",
-                    instId, bar, rows.size(), e.getMessage(), e);
+                    instId, bar, unique.size(), e.getMessage(), e);
             return SaveResult.FAILED;
         }
     }
@@ -162,19 +155,19 @@ public class MyBatisOkxMarketDataStore implements OkxMarketDataStore {
                 .setOrderBookJson(orderBook == null ? null : objectMapper.writeValueAsString(orderBook));
     }
 
-    private static OkxCandleCacheRow toCandleRow(String instId, String bar, CandleResp candle) {
+    private static OkxCandleCacheRow toCandleRow(String instId, String bar, long timestamp, CandleResp candle) {
         return new OkxCandleCacheRow()
                 .setInstId(instId)
                 .setBar(bar)
-                .setTs(parseLong(candle == null ? null : candle.getTs()))
-                .setOpen(decimal(candle == null ? null : candle.getOpen()))
-                .setHigh(decimal(candle == null ? null : candle.getHigh()))
-                .setLow(decimal(candle == null ? null : candle.getLow()))
-                .setClose(decimal(candle == null ? null : candle.getClose()))
-                .setVol(TradingMath.decimalOrNull(candle == null ? null : candle.getVol()))
-                .setVolCcy(TradingMath.decimalOrNull(candle == null ? null : candle.getVolCcy()))
-                .setVolCcyQuote(TradingMath.decimalOrNull(candle == null ? null : candle.getVolCcyQuote()))
-                .setConfirm(candle == null ? null : candle.getConfirm());
+                .setTs(timestamp)
+                .setOpen(decimal(candle.getOpen()))
+                .setHigh(decimal(candle.getHigh()))
+                .setLow(decimal(candle.getLow()))
+                .setClose(decimal(candle.getClose()))
+                .setVol(TradingMath.decimalOrNull(candle.getVol()))
+                .setVolCcy(TradingMath.decimalOrNull(candle.getVolCcy()))
+                .setVolCcyQuote(TradingMath.decimalOrNull(candle.getVolCcyQuote()))
+                .setConfirm(candle.getConfirm());
     }
 
     private static java.math.BigDecimal decimal(String value) {

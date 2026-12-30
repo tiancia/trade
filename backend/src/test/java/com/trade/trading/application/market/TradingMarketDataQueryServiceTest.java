@@ -77,6 +77,18 @@ class TradingMarketDataQueryServiceTest {
     }
 
     @Test
+    void aFormingWebSocketCopyCannotOverrideTheConfirmedRestClose() {
+        var stale = candle("1m", -1, "98");
+        stale.setConfirm("0");
+        var closed = candle("1m", -1, "102");
+        closed.setConfirm("1");
+        when(feed.recentCandles("1m", 3)).thenReturn(List.of(candle("1m", 0, "103"), stale));
+        when(api.getCandles(any())).thenReturn(OkxResponse.success(List.of(closed, candle("1m", -2, "100"))));
+        var result = service.recentCandles("BTC-USDT", "1m", 3);
+        assertEquals(closed, result.candles().get(1));
+    }
+
+    @Test
     void usesFullFreshRedisHistoryToSupplementWebSocketWithoutHttp() {
         when(feed.recentCandles("5m", 3)).thenReturn(List.of(candle("5m", 0, "105")));
         when(hotCache.recentCandles("BTC-USDT", "5m", 3)).thenReturn(List.of(

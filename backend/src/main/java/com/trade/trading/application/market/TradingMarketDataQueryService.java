@@ -17,12 +17,10 @@ import org.springframework.stereotype.Component;
 
 import java.time.Clock;
 import java.time.Instant;
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.TreeMap;
 
 /** Read-through market-data view used by the trading cockpit. */
 @Component
@@ -96,13 +94,12 @@ public class TradingMarketDataQueryService {
             publish(instId, bar, candles);
         }
 
-        List<CandleResp> chronological = chronological(candles, limit);
         return new CandleSeries(
                 instId,
                 bar,
                 source,
-                latestTimestamp(chronological),
-                chronological,
+                latestTimestamp(candles),
+                candles,
                 clock.instant()
         );
     }
@@ -152,7 +149,7 @@ public class TradingMarketDataQueryService {
     }
 
     private List<CandleResp> current(List<CandleResp> candles, String bar, int limit) {
-        List<CandleResp> valid = chronological(candles, limit);
+        List<CandleResp> valid = merge(limit, candles);
         return CandleFreshness.isCurrent(valid, bar, clock.instant()) ? valid : List.of();
     }
 
@@ -162,7 +159,8 @@ public class TradingMarketDataQueryService {
         }
         long interval = CandleFreshness.intervalMillis(bar);
         for (int index = 1; index < candles.size(); index++) {
-            if (timestamp(candles.get(index)) - timestamp(candles.get(index - 1)) != interval) {
+            if (CandleFreshness.timestampMillis(candles.get(index))
+                    - CandleFreshness.timestampMillis(candles.get(index - 1)) != interval) {
                 return false;
             }
         }
@@ -171,37 +169,25 @@ public class TradingMarketDataQueryService {
 
     @SafeVarargs
     private final List<CandleResp> merge(int limit, List<CandleResp>... sources) {
-        List<CandleResp> combined = new ArrayList<>();
-        for (List<CandleResp> source : sources) {
-            combined.addAll(source);
+        long now = clock.millis();
+        var byTime = new TreeMap<Long, CandleResp>();
+        for (var source : sources) {
+            if (source == null) continue;
+            for (var candle : source) {
+                long timestamp = CandleFreshness.timestampMillis(candle);
+                if (timestamp > 0 && timestamp <= now) {
+                    byTime.merge(timestamp, candle, CandleFreshness::preferLatest);
+                }
+            }
         }
-        return chronological(combined, limit);
-    }
-
-    private List<CandleResp> chronological(List<CandleResp> source, int limit) {
-        Map<Long, CandleResp> deduplicated = new LinkedHashMap<>();
-        if (source != null) {
-            source.stream()
-                    .filter(candle -> timestamp(candle) > 0L && timestamp(candle) <= clock.millis())
-                    .sorted(Comparator.comparingLong(TradingMarketDataQueryService::timestamp))
-                    .forEach(candle -> deduplicated.put(timestamp(candle), candle));
-        }
-        List<CandleResp> result = List.copyOf(deduplicated.values());
+        var result = List.copyOf(byTime.values());
         return result.size() <= limit ? result : result.subList(result.size() - limit, result.size());
-    }
-
-    private static long timestamp(CandleResp candle) {
-        try {
-            return candle == null || candle.getTs() == null ? 0L : Long.parseLong(candle.getTs());
-        } catch (NumberFormatException ignored) {
-            return 0L;
-        }
     }
 
     private Instant latestTimestamp(List<CandleResp> candles) {
         if (candles.isEmpty()) {
             return clock.instant();
         }
-        return Instant.ofEpochMilli(timestamp(candles.getLast()));
+        return Instant.ofEpochMilli(CandleFreshness.timestampMillis(candles.getLast()));
     }
 }
