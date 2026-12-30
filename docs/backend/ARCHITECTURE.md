@@ -15,7 +15,7 @@
 | `x` | 内容规则、版本化草稿、审核、发布和账号配额 | [X 发布用例](../../backend/src/main/java/com/trade/x/application/service/XPostService.java) |
 | `client` | AI、OKX、Polymarket、微博、Telegram 和 X 的协议、签名与传输 | [客户端目录](../../backend/src/main/java/com/trade/client/) · [AI 供应商选择](../../backend/src/main/java/com/trade/client/ai/config/AiClientConfiguration.java) |
 | `ai` | 各业务域共用的 AI 响应解析失败审计 | [审计接口](../../backend/src/main/java/com/trade/ai/port/AiResponseParseErrorSink.java) |
-| `common` | 无 I/O 的共享函数，包括交易数值计算 | [TradingMath](../../backend/src/main/java/com/trade/common/support/TradingMath.java) |
+| `common` | 共享数值计算和进程内的键标记，具体读写由各域执行 | [TradingMath](../../backend/src/main/java/com/trade/common/support/TradingMath.java) · [CommittedKeys](../../backend/src/main/java/com/trade/common/support/CommittedKeys.java) |
 
 ## 分层与依赖
 
@@ -52,7 +52,8 @@ OrderReconciliationService → 按标的、clOrdId 和已有的交易所订单 I
 - **实盘提交与对账。** 每笔订单有持久化幂等键和确定的 `clOrdId`。提交前检查模块、领导权及资金停止状态。结果不明进入 `SUBMIT_UNKNOWN`，阻断新单，按原标识查询。结算在同一事务内应用累计成交量和费用相对上次记录的差额，重放同一快照不会重复计仓。[实盘执行](../../backend/src/main/java/com/trade/trading/application/execution/LiveOrderExecutionService.java) · [成交结算](../../backend/src/main/java/com/trade/trading/application/order/OrderSettlementService.java)
 - **资金状态。** MySQL 持久化受管理仓位、成本和风险。交易所余额用于核对，`HALTED` 持续阻止新单，恢复需要对账、核对挂单、当前 revision 和人工确认。[资金停止与恢复](OPERATIONS.md#资金级停止与恢复)
 - **策略与模拟。** 活动策略按模式和标的共享。策略维护、PAPER 成交与 LIVE 订单预留在短事务内核对版本，交易所请求在锁外执行。PAPER 使用公共行情和独立的模拟账本。Trading AI 通过自己的任务评估已有策略，自动调整受独立开关约束。[策略参数与模拟资金](../trading/SIMULATION.md) · [Trading AI](../trading/AI.md)
-- **行情与回测。** REST 与 WebSocket 将行情送入有界队列，各处理器独立写入 MySQL 或 Redis。HTTP 接口经 SSE 向驾驶舱推送增量。回测从独立 API 触发，通过 `HistoricalCandleSource` 合并本次 REST 数据和已有 K 线；回测运行记录保存在进程内，重启后清空。[事件总线](../../backend/src/main/java/com/trade/trading/infrastructure/event/BoundedTradingEventBus.java) · [回测](../trading/BACKTEST.md) · [队列指标与告警](OBSERVABILITY.md)
+- **行情**由 REST 与 WebSocket 送入有界队列，各处理器独立写入 MySQL 或 Redis。驾驶舱 SSE 推送实时增量，过滤回测拉取的历史批次。[事件总线](../../backend/src/main/java/com/trade/trading/infrastructure/event/BoundedTradingEventBus.java) · [队列指标与告警](OBSERVABILITY.md)
+- **回测**由 [BacktestService](../../backend/src/main/java/com/trade/trading/application/backtest/BacktestService.java) 校验请求、登记任务并提供结果查询。[BacktestCandles](../../backend/src/main/java/com/trade/trading/application/backtest/BacktestCandles.java) 通过 `HistoricalCandleSource` 加载历史数据，校验时间覆盖、连续性和成交价。每个任务由独立的 [BacktestReplay](../../backend/src/main/java/com/trade/trading/application/backtest/BacktestReplay.java) 保存模拟账户和风控状态，按时间回放策略。运行记录保存在进程内，重启后清空。[回测说明](../trading/BACKTEST.md)
 
 ## Polymarket 与内容发布
 
