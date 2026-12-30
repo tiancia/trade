@@ -62,6 +62,8 @@ boolean answered = telegramApi.answerCallbackQuery("callback-id", null, false);
 
 ## 更新与失败处理
 
+微博和 X 的审核适配器在各自的定时任务中调用 [TelegramCallbackPoller](../../backend/src/main/java/com/trade/client/telegram/TelegramCallbackPoller.java)。每次只取一批回调，使用所属业务域提供的 [游标和租约](../../backend/src/main/java/com/trade/client/telegram/TelegramPollingCursor.java)，按更新 ID 排序、去重。各域核验审核人、聊天、消息、按钮和草稿版本。业务处理完成且游标推进成功后才应答按钮。租约失效时停止处理，按钮应答失败不撤销已提交的决定。
+
 `getUpdates` 的 `limit` 为 1–100，`timeoutSeconds` 为非负秒数；HTTP 请求超时取配置值与 `timeoutSeconds + 10` 中较大者，其他三个方法使用配置的请求超时。客户端只执行一次请求，offset 的持久化和更新处理由调用用例负责。处理成功后使用最大 `updateId + 1` 获取后续更新；发送更大的 offset 会确认更早更新，因此不要在业务处理成功前推进。已设置 webhook 时不能同时使用 `getUpdates`。详见 [官方 getUpdates 说明](https://core.telegram.org/bots/api#getupdates)。
 
 当前 DTO 只映射 `message` 与 `callback_query` 的基础字段，建议像上例一样显式订阅这两类更新。其他更新类型只保留 `updateId`，不会保留其内容；`allowedUpdates=null` 或空列表可能接收到这些尚未映射的类型，处理时不能仅凭 update ID 就视为业务已完成。

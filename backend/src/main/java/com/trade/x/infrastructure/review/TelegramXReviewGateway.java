@@ -1,13 +1,12 @@
 package com.trade.x.infrastructure.review;
 
 import com.trade.client.telegram.TelegramApi;
+import com.trade.client.telegram.TelegramCallbackPoller;
 import com.trade.client.telegram.TelegramClientProperties;
 import com.trade.client.telegram.dto.TelegramCallbackQuery;
 import com.trade.client.telegram.dto.TelegramInlineKeyboardButton;
 import com.trade.client.telegram.dto.TelegramInlineKeyboardMarkup;
 import com.trade.client.telegram.dto.TelegramMessage;
-import com.trade.client.telegram.dto.TelegramUpdate;
-import com.trade.client.telegram.dto.TelegramUser;
 import com.trade.x.port.XHumanReviewGateway;
 import com.trade.x.port.XReviewDeliveryStore;
 import com.trade.x.domain.model.XReviewDecision;
@@ -17,13 +16,12 @@ import com.trade.x.infrastructure.config.XTelegramReviewProperties;
 import com.trade.x.infrastructure.config.XWorkflowProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
-import java.util.OptionalLong;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.regex.Matcher;
@@ -39,7 +37,7 @@ public class TelegramXReviewGateway implements XHumanReviewGateway {
     private final XWorkflowProperties workflow;
     private final XReviewDeliveryStore deliveries;
     private final Clock clock;
-    private volatile Long botId;
+    private final TelegramCallbackPoller poller;
 
     public TelegramXReviewGateway(TelegramApi api, TelegramClientProperties client,
             XTelegramReviewProperties settings, XWorkflowProperties workflow,
@@ -56,6 +54,7 @@ public class TelegramXReviewGateway implements XHumanReviewGateway {
         this.workflow = workflow;
         this.deliveries = deliveries;
         this.clock = clock;
+        this.poller = new TelegramCallbackPoller(api, client, deliveries, clock);
     }
 
     @Override public boolean disabled() { return !ready(); }
@@ -65,7 +64,7 @@ public class TelegramXReviewGateway implements XHumanReviewGateway {
         if (!ready() || !workflow.getTargetUserId().equals(request.targetUserId()) || !request.expiresAt().isAfter(now())) return false;
         // Validate before taking the durable send reservation. Never truncate the approved body.
         String text = reviewText(request);
-        long identity = identity();
+        long identity = poller.identity();
         var existing = deliveries.findForPost(identity, request.reference(), request.version());
         if (existing.isPresent()) return "SENT".equals(existing.get().status());
         String id = UUID.randomUUID().toString();
@@ -95,35 +94,12 @@ public class TelegramXReviewGateway implements XHumanReviewGateway {
 
     @Override
     public void poll(Function<XReviewDecision, Boolean> consume) {
-        if (!ready()) return;
-        long identity = identity();
-        // Each invocation has its own lease owner, including concurrent invocations in one JVM.
-        String owner = UUID.randomUUID().toString();
-        Instant started = now();
-        OptionalLong cursor = deliveries.acquirePolling(identity, owner, started, leaseUntil(started));
-        if (cursor.isEmpty()) return;
-        try {
-            long offset = cursor.getAsLong();
-            List<TelegramUpdate> updates = api.getUpdates(offset, 100, 0, List.of("callback_query"));
-            for (TelegramUpdate update : updates.stream().sorted(Comparator.comparing(TelegramUpdate::updateId)).toList()) {
-                if (update.updateId() < offset) continue;
-                if (update.updateId() == Long.MAX_VALUE) throw new IllegalStateException("Invalid Telegram update id");
-                Instant current = now();
-                if (!deliveries.renewPolling(identity, owner, current, leaseUntil(current))) return;
-                String response = process(identity, update.callbackQuery(), consume);
-                current = now();
-                offset = update.updateId() + 1;
-                if (!deliveries.advancePolling(identity, owner, offset, current, leaseUntil(current))) return;
-                // Callback UX is best effort after committing the decision and cursor.
-                answer(update.callbackQuery(), response);
-            }
-        } finally {
-            deliveries.releasePolling(identity, owner);
+        if (ready()) {
+            poller.pollOnce((identity, callback) -> process(identity, callback, consume));
         }
     }
 
     private String process(long identity, TelegramCallbackQuery callback, Function<XReviewDecision, Boolean> consume) {
-        if (callback == null) return null;
         if (callback.id() == null || callback.id().isBlank() || callback.id().length() > 128
                 || callback.from() == null || callback.from().isBot()
                 || callback.from().id() == null || !settings.getReviewerUserIds().contains(callback.from().id())
@@ -142,9 +118,10 @@ public class TelegramXReviewGateway implements XHumanReviewGateway {
             return "消息未绑定到审核记录，请查看最新草稿";
         }
         if (delivery.callbackId() == null) {
-            if (!delivery.expiresAt().isAfter(now())) return "草稿已过期，不能审核";
+            Instant decidedAt = now();
+            if (!delivery.expiresAt().isAfter(decidedAt)) return "草稿已过期，不能审核";
             deliveries.recordDecision(identity, id, callback.id(), "a".equals(action.group(1)),
-                    "telegram:" + callback.from().id(), now());
+                    "telegram:" + callback.from().id(), decidedAt);
             delivery = deliveries.find(identity, id).orElseThrow();
         }
         if ("APPLIED".equals(delivery.decisionStatus())) return "该版本已审核，请查看X草稿状态";
@@ -158,27 +135,13 @@ public class TelegramXReviewGateway implements XHumanReviewGateway {
                 : "正文已修改、过期或已处理，请查看最新草稿";
     }
 
-    private void answer(TelegramCallbackQuery callback, String text) {
-        if (callback == null || callback.id() == null || callback.id().isBlank() || text == null) return;
-        try { api.answerCallbackQuery(callback.id(), text, false); }
-        catch (RuntimeException ignored) { log.debug("Telegram review callback answer unavailable"); }
+    private boolean ready() {
+        return settings.isEnabled() && workflow.isEnabled() && client.isEnabled();
     }
 
-    private boolean ready() { return settings.isEnabled() && workflow.isEnabled() && client.isEnabled(); }
-
-    private synchronized long identity() {
-        if (botId == null) {
-            TelegramUser bot = api.getMe();
-            if (!bot.isBot() || bot.id() == null || bot.id() <= 0) {
-                throw new IllegalStateException("Telegram review requires a bot identity");
-            }
-            botId = bot.id();
-        }
-        return botId;
+    private Instant now() {
+        return clock.instant().truncatedTo(ChronoUnit.MICROS);
     }
-
-    private Instant now() { return Instant.now(clock).truncatedTo(ChronoUnit.MICROS); }
-    private Instant leaseUntil(Instant time) { return time.plusSeconds(Math.max(60L, (long) client.getRequestTimeoutSeconds() + 10)); }
 
     private String reviewText(XReviewRequest request) {
         String header = "X草稿待审核\n目标账号：" + request.targetUserId() + "\n草稿：" + request.reference()
@@ -197,4 +160,3 @@ public class TelegramXReviewGateway implements XHumanReviewGateway {
         return essential + context;
     }
 }
-

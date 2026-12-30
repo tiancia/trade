@@ -1,5 +1,5 @@
 /**
- * Telegram Bot API protocol adapter: JSON transport, provider responses and client configuration.
- * This package does not own business workflows, update offsets, polling or webhook scheduling.
+ * Telegram Bot API transport, provider responses and single-batch callback polling.
+ * Callers own business workflows, durable cursors and scheduling.
  */
 package com.trade.client.telegram;
