@@ -51,6 +51,79 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class BacktestServiceTest {
+    @ParameterizedTest
+    @ValueSource(strings = {"BTC-USDT-SWAP", "BTC-USD-261225", "BTC-USD-261225-80000-C", "BTC", "BTC-", "-USDT"})
+    void rejectsNonSpotInstrumentOverridesBeforeScheduling(String instrument) {
+        var strategy = new CapturingStrategy();
+        var properties = properties(strategy.type());
+        var history = mock(HistoricalCandleSource.class);
+        var executor = mock(java.util.concurrent.Executor.class);
+        var service = new BacktestService(history, new TradingStrategyRegistry(List.of(strategy), properties),
+                properties, executor);
+
+        assertThrows(IllegalArgumentException.class, () -> service.start(request().setInstId(instrument)));
+        verifyNoInteractions(executor, history);
+    }
+
+    @Test
+    void replayUsesRequestedCurrenciesWithoutChangingTheRunningInstrument() {
+        var strategy = new CapturingStrategy();
+        var properties = properties(strategy.type());
+        HistoricalCandleSource history = (inst, bar, from, to, limit) -> {
+            assertEquals("SOL-USDC", inst);
+            return List.of(candle("2026-05-17T00:00:00Z", "100", "100", "1"),
+                    candle("2026-05-17T00:01:00Z", "101", "101", "1"),
+                    candle("2026-05-17T00:02:00Z", "102", "102", "1"));
+        };
+        var service = new BacktestService(history, new TradingStrategyRegistry(List.of(strategy), properties),
+                properties, Runnable::run);
+
+        var run = service.start(request().setInstId(" SOL-USDC "));
+
+        assertEquals(BacktestStatus.SUCCEEDED, run.getStatus(), run.getError());
+        var market = strategy.contexts.getFirst().getMarketContext();
+        assertEquals("SOL", market.getBaseBalance().getCcy());
+        assertEquals("USDC", market.getQuoteBalance().getCcy());
+        assertEquals("SOL-USDC", market.getTicker().getInstId());
+        assertEquals("SOL-USDC", market.getInstrument().getInstId());
+        assertEquals("SOL", market.getInstrument().getBaseCcy());
+        assertEquals("USDC", market.getInstrument().getQuoteCcy());
+        assertEquals("BTC-USDT", properties.getInstId());
+        assertEquals("BTC", properties.getBaseCcy());
+        assertEquals("USDT", properties.getQuoteCcy());
+    }
+
+    @Test
+    void confirmedPriceWinsEvenWhenAFormingCopyArrivesLast() {
+        var strategy = new CapturingStrategy();
+        var properties = properties(strategy.type());
+        HistoricalCandleSource history = (inst, bar, from, to, limit) -> List.of(
+                candle("2026-05-17T00:00:00Z", "100", "100", "1"),
+                candle("2026-05-17T00:01:00Z", "101", "101", "1"),
+                candle("2026-05-17T00:01:00Z", "999", "999", "0"),
+                candle("2026-05-17T00:02:00Z", "102", "102", "1"));
+        var service = new BacktestService(history, new TradingStrategyRegistry(List.of(strategy), properties),
+                properties, Runnable::run);
+        var run = service.start(request().setIncludeUnconfirmed(true));
+        assertEquals(BacktestStatus.SUCCEEDED, run.getStatus(), run.getError());
+        assertEquals(0, new BigDecimal("101").compareTo(run.getTrades().getFirst().price()));
+        assertEquals(run.getRunId(), run.getTrades().getFirst().runId());
+    }
+
+    @Test
+    void anIntradayStrategyRegisteredWithDifferentCaseStillRequiresConfirmedFifteenMinuteBars() {
+        var properties = intradayProperties();
+        properties.getStrategies().getFirst().setType("INTRADAY-TECHNICAL");
+        var registry = new TradingStrategyRegistry(List.of(new IntradayTechnicalStrategy()), properties);
+        var history = mock(HistoricalCandleSource.class);
+        var service = new BacktestService(history, registry, properties, Runnable::run);
+
+        assertThrows(IllegalArgumentException.class, () -> service.start(request().setBar("1m")));
+        assertThrows(IllegalArgumentException.class, () -> service.start(request().setBar("15m")
+                .setTo(Instant.parse("2026-05-17T01:00:00Z")).setIncludeUnconfirmed(true)));
+        verifyNoInteractions(history);
+    }
+
     @Test
     void thresholdStrategyUsesHistoricalCloseAndFillsAtTheFollowingOpen() {
         var request = request().setForceCloseAtEnd(false);

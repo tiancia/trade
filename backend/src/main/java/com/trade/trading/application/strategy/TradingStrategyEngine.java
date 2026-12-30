@@ -147,7 +147,7 @@ public class TradingStrategyEngine {
                     paperAccountService.markDecision(marketContext, record);
                 }
                 finalRecord = record;
-                if (decision == null || decision.isHold()) {
+                if (decision.isHold()) {
                     // Holding still observes equity peaks and the first sample of a
                     // new risk day. Otherwise a later BUY can miss loss limits.
                     riskControlService.refreshRiskState(marketContext);
@@ -223,9 +223,8 @@ public class TradingStrategyEngine {
                 .setReconciliation(orderReconciliationService.status());
     }
 
-    @SuppressWarnings({"unchecked", "rawtypes"})
     private StrategyDecision evaluate(
-            ConfiguredTradingStrategy configured,
+            ConfiguredTradingStrategy<?> configured,
             TradingTrigger trigger,
             TradingDecisionContext marketContext
     ) {
@@ -237,14 +236,7 @@ public class TradingStrategyEngine {
                 .setProperties(properties)
                 .setEvaluatedAt(Instant.now());
         try {
-            StrategyDecision decision = configured.strategy().evaluate(evaluationContext, configured.config());
-            if (decision == null) {
-                return StrategyDecision.hold(configured.id(), "Strategy returned null decision");
-            }
-            if (decision.getStrategyId() == null || decision.getStrategyId().isBlank()) {
-                decision.setStrategyId(configured.id());
-            }
-            return decision;
+            return configured.evaluate(evaluationContext);
         } catch (Exception e) {
             lastError = "Strategy " + configured.id() + " failed: " + e.getMessage();
             log.warn("Strategy evaluation failed: strategyId={}", configured.id(), e);
@@ -257,25 +249,22 @@ public class TradingStrategyEngine {
             TradingTrigger trigger,
             TradingDecisionContext context
     ) {
-        StrategyDecision safeDecision = decision == null
-                ? StrategyDecision.hold(null, "Strategy returned null decision")
-                : decision;
         return new TradingDecisionRecord()
                 .setDecisionId(UUID.randomUUID().toString())
-                .setStrategyId(safeDecision.getStrategyId())
+                .setStrategyId(decision.getStrategyId())
                 .setTimestamp(Instant.now().toString())
                 .setTriggerType(trigger == null ? null : trigger.type())
                 .setTriggerReason(trigger == null ? null : trigger.reason())
-                .setAction(safeDecision.getAction())
-                .setReason(safeDecision.getReason())
-                .setBuyQuoteAmountUsdt(safeDecision.getBuyQuoteAmount())
-                .setSellBaseAmountBtc(safeDecision.getSellBaseAmount())
-                .setRequestedOrderSize(safeDecision.getOrderSize())
+                .setAction(decision.getAction())
+                .setReason(decision.getReason())
+                .setBuyQuoteAmountUsdt(decision.getBuyQuoteAmount())
+                .setSellBaseAmountBtc(decision.getSellBaseAmount())
+                .setRequestedOrderSize(decision.getOrderSize())
                 .setLastPrice(TradingMarketInputs.lastPrice(context))
                 .setAvailableBase(TradingMarketInputs.availableBalance(context == null ? null : context.getBaseBalance()))
                 .setAvailableQuote(TradingMarketInputs.availableBalance(context == null ? null : context.getQuoteBalance()))
                 .setExecutionStatus("EVALUATED")
-                .setMetadata(safeDecision.getMetadata());
+                .setMetadata(decision.getMetadata());
     }
 
     private void persistDecisionRecord(TradingDecisionRecord decisionRecord) {

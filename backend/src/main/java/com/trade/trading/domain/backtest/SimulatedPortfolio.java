@@ -1,7 +1,5 @@
 package com.trade.trading.domain.backtest;
 
-import com.trade.trading.domain.backtest.BacktestTrade;
-import com.trade.trading.domain.backtest.FillPriceSource;
 import com.trade.trading.domain.model.StrategyDecision;
 import com.trade.trading.domain.model.TradingAction;
 
@@ -35,10 +33,10 @@ public class SimulatedPortfolio {
             return null;
         }
         if (decision.getAction() == TradingAction.BUY || decision.getAction() == TradingAction.OPEN_LONG) {
-            return buy(decision, fillCandle, open(fillCandle), FillPriceSource.OPEN);
+            return buy(decision, fillCandle);
         }
         if (decision.getAction() == TradingAction.SELL || decision.getAction() == TradingAction.CLOSE_LONG) {
-            return sell(decision, fillCandle, open(fillCandle), FillPriceSource.OPEN);
+            return sell(decision, fillCandle, fillCandle.open(), FillPriceSource.OPEN);
         }
         return null;
     }
@@ -53,7 +51,7 @@ public class SimulatedPortfolio {
                 .setAction(TradingAction.SELL)
                 .setSellBaseAmount(base)
                 .setReason(reason);
-        return sell(decision, fillCandle, close(fillCandle), FillPriceSource.CLOSE);
+        return sell(decision, fillCandle, fillCandle.close(), FillPriceSource.CLOSE);
     }
 
     public BigDecimal equity(BigDecimal markPrice) {
@@ -92,18 +90,13 @@ public class SimulatedPortfolio {
         return List.copyOf(trades);
     }
 
-    private BacktestTrade buy(
-            StrategyDecision decision,
-            FillCandle fillCandle,
-            BigDecimal referencePrice,
-            FillPriceSource fillPriceSource
-    ) {
+    private BacktestTrade buy(StrategyDecision decision, FillCandle fillCandle) {
         BigDecimal requestedQuote = zeroIfNull(decision.getBuyQuoteAmount());
         BigDecimal quote = requestedQuote.signum() > 0 ? requestedQuote.min(cash) : cash;
         if (quote.signum() <= 0) {
             return null;
         }
-        BigDecimal price = referencePrice.multiply(BigDecimal.ONE.add(slippageRate));
+        BigDecimal price = fillCandle.open().multiply(BigDecimal.ONE.add(slippageRate));
         if (price.signum() <= 0) {
             return null;
         }
@@ -111,6 +104,9 @@ public class SimulatedPortfolio {
         BigDecimal effectiveQuote = spend.divide(BigDecimal.ONE.add(feeRate), 18, RoundingMode.DOWN);
         BigDecimal fee = effectiveQuote.multiply(feeRate);
         BigDecimal baseBought = effectiveQuote.divide(price, 18, RoundingMode.DOWN);
+        if (baseBought.signum() == 0) {
+            return null;
+        }
         cash = cash.subtract(effectiveQuote).subtract(fee);
         base = base.add(baseBought);
         positionCost = positionCost.add(effectiveQuote).add(fee);
@@ -125,7 +121,7 @@ public class SimulatedPortfolio {
                 effectiveQuote,
                 fee,
                 BigDecimal.ZERO,
-                fillPriceSource
+                FillPriceSource.OPEN
         );
         trades.add(trade);
         return trade;
@@ -206,14 +202,6 @@ public class SimulatedPortfolio {
                 cash,
                 base
         );
-    }
-
-    private static BigDecimal open(FillCandle candle) {
-        return candle.open();
-    }
-
-    private static BigDecimal close(FillCandle candle) {
-        return candle.close();
     }
 
     private static BigDecimal zeroIfNull(BigDecimal value) {

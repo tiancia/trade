@@ -1,5 +1,6 @@
 package com.trade.trading.application.strategy;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.PropertyNamingStrategies;
 import com.trade.trading.port.StrategyConfigurationStore;
@@ -21,6 +22,7 @@ import java.util.stream.Collectors;
 
 @Component
 public class TradingStrategyRegistry {
+    private static final TypeReference<Map<String, Object>> PARAMS = new TypeReference<>() {};
     private final Map<String, TradingStrategy<? extends StrategyConfig>> strategies;
     private final TradingProperties properties;
     private final ObjectMapper objectMapper;
@@ -95,8 +97,7 @@ public class TradingStrategyRegistry {
                 .collect(Collectors.toMap(ConfiguredTradingStrategy::id, ConfiguredTradingStrategy::source));
         return configured.stream().map(item -> {
             if (item == null || !item.isEnabled()) return item;
-            String id = item.getId() == null || item.getId().isBlank() ? item.getType() : item.getId();
-            return effective.getOrDefault(id, item);
+            return effective.getOrDefault(strategyId(item), item);
         }).toList();
     }
 
@@ -181,43 +182,34 @@ public class TradingStrategyRegistry {
                 : maintenance.change(() -> configurationStore.update(expectedVersion, next));
     }
 
-    @SuppressWarnings({"unchecked", "rawtypes"})
-    private ConfiguredTradingStrategy<?> configure(
+    private <C extends StrategyConfig> ConfiguredTradingStrategy<C> configure(
             TradingProperties.StrategyInstanceProperties item,
-            TradingStrategy strategy,
+            TradingStrategy<C> strategy,
             StrategyConfigurationVersion snapshot
     ) {
-        StrategyConfig config = (StrategyConfig) objectMapper.convertValue(
-                snapshot.params(),
-                strategy.configType()
-        );
-        String id = item.getId() == null || item.getId().isBlank() ? item.getType() : item.getId();
+        C config = objectMapper.convertValue(snapshot.params(), strategy.configType());
+        String id = strategyId(item);
         TradingProperties.StrategyInstanceProperties source = new TradingProperties.StrategyInstanceProperties();
         source.setId(id);
-        source.setType(item.getType());
+        source.setType(strategy.type());
         source.setEnabled(item.isEnabled());
         source.setBar(snapshot.bar());
         source.setParams(new LinkedHashMap<>(snapshot.params()));
-        return new ConfiguredTradingStrategy<>(
-                id,
-                item.getType(),
-                item.getBar() == null || item.getBar().isBlank() ? "1m" : item.getBar(),
-                strategy,
-                config,
-                source,
-                snapshot
-        );
+        return new ConfiguredTradingStrategy<>(id, strategy.type(), snapshot.bar(), strategy, config, source, snapshot);
     }
 
-    @SuppressWarnings({"unchecked", "rawtypes"})
-    private StrategyConfigurationVersion baseline(TradingProperties.StrategyInstanceProperties item, TradingStrategy strategy) {
+    private static String strategyId(TradingProperties.StrategyInstanceProperties item) {
+        return item.getId() == null || item.getId().isBlank() ? item.getType() : item.getId();
+    }
+
+    private StrategyConfigurationVersion baseline(TradingProperties.StrategyInstanceProperties item, TradingStrategy<?> strategy) {
+        String id = strategyId(item);
         if (IntradayTechnicalStrategy.TYPE.equals(normalize(strategy.type()))) {
             Map<String, Object> params = validateIntradayParameters(item.getParams(), item.getBar(), false);
-            String id = item.getId() == null || item.getId().isBlank() ? item.getType() : item.getId();
             return new StrategyConfigurationVersion(id, item.getType(), "15m", 1,
                     Instant.now().toString(), "Deployment candidate configuration; validate out of sample before adoption", params);
         }
-        StrategyConfig raw = (StrategyConfig) objectMapper.convertValue(
+        StrategyConfig raw = objectMapper.convertValue(
                 item.getParams() == null ? Map.of() : item.getParams(), strategy.configType());
         Map<String, Object> params;
         if (raw instanceof ThresholdEventStrategyConfig threshold) {
@@ -233,13 +225,12 @@ public class TradingStrategyRegistry {
             }
             effective.setPriceMoveWindowCandles(Math.max(2, effective.getPriceMoveWindowCandles()));
             effective.setVolumeLookbackCandles(Math.max(1, effective.getVolumeLookbackCandles()));
-            params = objectMapper.convertValue(effective, Map.class);
+            params = objectMapper.convertValue(effective, PARAMS);
         } else {
             // Other registered strategies own their parameter shape. In
             // particular an empty marker config need not be serializable.
             params = new LinkedHashMap<>(item.getParams() == null ? Map.of() : item.getParams());
         }
-        String id = item.getId() == null || item.getId().isBlank() ? item.getType() : item.getId();
         String bar = item.getBar() == null || item.getBar().isBlank() ? "1m" : item.getBar();
         return new StrategyConfigurationVersion(id, item.getType(), bar, 1,
                 Instant.now().toString(), "Deployment configuration", params);
@@ -277,10 +268,9 @@ public class TradingStrategyRegistry {
         return result;
     }
 
-    @SuppressWarnings("unchecked")
     private Map<String, Object> validateIntradayParameters(Map<String, Object> input, String bar, boolean complete) {
         if (!"15m".equals(bar)) throw new IllegalArgumentException("intraday-technical requires bar=15m");
-        Map<String, Object> defaults = objectMapper.convertValue(new IntradayTechnicalStrategyConfig(), Map.class);
+        Map<String, Object> defaults = objectMapper.convertValue(new IntradayTechnicalStrategyConfig(), PARAMS);
         Map<String, Object> supplied = input == null ? Map.of() : input;
         if (!defaults.keySet().containsAll(supplied.keySet()) || (complete && !supplied.keySet().equals(defaults.keySet()))) {
             throw new IllegalArgumentException("params must use the supported intraday parameter keys: " + defaults.keySet());

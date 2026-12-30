@@ -2,12 +2,16 @@ package com.trade.trading.domain.backtest;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.Locale;
 import java.util.Map;
 
 /** Request eligibility and financial assumptions for reproducible simulations. */
 public final class BacktestPolicy {
     private static final int MAX_REQUEST_CANDLES = 50_000;
-    public static String requireSelection(BacktestRequest source, boolean derivativeInstrument) {
+
+    private BacktestPolicy() {}
+
+    public static String requireSelection(BacktestRequest source, boolean spotInstrument) {
         if (source == null) {
             throw new IllegalArgumentException("Backtest request is required");
         }
@@ -18,15 +22,17 @@ public final class BacktestPolicy {
         if (source.getFrom() == null || source.getTo() == null || !source.getFrom().isBefore(source.getTo())) {
             throw new IllegalArgumentException("from must be before to");
         }
-        if (derivativeInstrument) {
+        if (!spotInstrument) {
             throw new IllegalArgumentException(
-                    "BacktestBroker currently supports SPOT only; derivative contract value and margin are not modeled"
+                    "Backtesting supports SPOT only; derivative contract value and margin are not modeled"
             );
         }
 
         return strategyId;
     }
-    public static BacktestRequest normalize(BacktestRequest source, String strategyId, String defaultInstrument, String defaultBar, Map<String,Object> overrides) {
+
+    public static BacktestRequest normalize(BacktestRequest source, String strategyId, String defaultInstrument,
+                                            String defaultBar, Map<String, Object> overrides) {
         BigDecimal initialCash = source.getInitialCash() == null
                 ? new BigDecimal("1000")
                 : source.getInitialCash();
@@ -43,10 +49,10 @@ public final class BacktestPolicy {
             throw new IllegalArgumentException("maxCandles must be between 2 and " + MAX_REQUEST_CANDLES);
         }
 
-        String instId = defaultIfBlank(source.getInstId(), defaultInstrument);
+        String instId = trim(defaultIfBlank(source.getInstId(), defaultInstrument));
         String bar = defaultIfBlank(source.getBar(), defaultBar);
-        if (trim(instId) == null) {
-            throw new IllegalArgumentException("instId is required");
+        if (instId == null || !instId.matches("[^\\s-]+-[^\\s-]+")) {
+            throw new IllegalArgumentException("instId must be a SPOT pair such as BTC-USDT");
         }
         if (trim(bar) == null) {
             throw new IllegalArgumentException("bar is required");
@@ -55,7 +61,7 @@ public final class BacktestPolicy {
 
         BacktestRequest normalized = new BacktestRequest()
                 .setStrategyId(strategyId)
-                .setInstId(instId)
+                .setInstId(instId.toUpperCase(Locale.ROOT))
                 .setBar(bar)
                 .setFrom(source.getFrom())
                 .setTo(source.getTo())
